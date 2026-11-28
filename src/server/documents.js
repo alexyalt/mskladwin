@@ -32,6 +32,7 @@ const {
 } = require('./model');
 const { ApiError } = require('./moysklad');
 const { formatQuantity } = require('./format');
+const { normalizeCode } = require('./buh');
 
 const EPS = LIMITS.EPSILON;
 
@@ -505,11 +506,14 @@ class DocumentRepository {
         continue;
       }
       const known = info.get(href);
+      const article = firstNonBlank(known && known.article, source && source.article, targetRow && targetRow.article);
       items.push({
         href,
         name: firstNonBlank(known && known.name, source && source.name, targetRow && targetRow.name),
         code: firstNonBlank(known && known.code, source && source.code, targetRow && targetRow.code),
-        article: firstNonBlank(known && known.article, source && source.article, targetRow && targetRow.article),
+        article,
+        // Ключ сверки с бухгалтерским учётом — артикул без пробелов: `БП-0000 1235` → `БП-00001235`.
+        buhCode: normalizeCode(article),
         barcode: (known && known.barcode) || '',
         uom: firstNonBlank(known && known.uom, source && source.uom, targetRow && targetRow.uom),
         sourceQty: source ? source.qty : 0,

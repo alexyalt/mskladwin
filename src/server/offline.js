@@ -20,6 +20,7 @@
 
 const { DocumentType, LIMITS, SYNC_ORDER, DOC } = require('./model');
 const { formatQuantity } = require('./format');
+const { normalizeCode } = require('./buh');
 
 const EPS = LIMITS.EPSILON;
 
@@ -51,6 +52,9 @@ function normalizeSnapshot(raw) {
           name: String(item.name || ''),
           code: String(item.code || ''),
           article: String(item.article || ''),
+          // Ключ сверки с бухгалтерским учётом: артикул без пробелов, верхним регистром.
+          // Считается и для старых снимков, где поля ещё не было.
+          buhCode: normalizeCode(item.buhCode || item.article || ''),
           barcode: String(item.barcode || ''),
           uom: String(item.uom || ''),
           sourceQty: Number(item.sourceQty) || 0,
@@ -219,6 +223,8 @@ function findItem(snapshot, code) {
     items.find((item) => item.barcode && item.barcode === key) ||
     items.find((item) => item.code && item.code === key) ||
     items.find((item) => item.article && item.article === key) ||
+    // Артикул бухгалтерии без пробелов: `БП-0000 1235` находят по `БП-00001235`.
+    items.find((item) => item.buhCode && item.buhCode === normalizeCode(key)) ||
     null
   );
 }
