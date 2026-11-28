@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Msklad Scanner</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body class="hl-none">
+
+<!-- ======================================================= Экран настроек -->
+<section id="screen-settings" class="screen" hidden>
+  <header class="bar">
+    <h1>Настройки</h1>
+    <span class="version" id="version"></span>
+  </header>
+  <form id="settings-form" class="card" autocomplete="off" novalidate>
+    <p class="hint">Укажите доступ к МойСклад и номер или ID готового документа «Перемещение», созданного в веб-интерфейсе.</p>
+    <div class="grid">
+      <label>Логин МойСклад
+        <input name="login" id="f-login" type="text" placeholder="admin@company" spellcheck="false" required>
+      </label>
+      <label>Пароль
+        <input name="password" id="f-password" type="password" placeholder="">
+      </label>
+      <label>Перемещение — номер или ID <span class="req">*</span>
+        <input name="moveInput" id="f-move" type="text" spellcheck="false" required>
+      </label>
+      <label>Оприходование — номер или ID
+        <input name="supplyInput" id="f-supply" type="text" spellcheck="false" placeholder="необязательно">
+      </label>
+      <label>Списание — номер или ID
+        <input name="lossInput" id="f-loss" type="text" spellcheck="false" placeholder="необязательно">
+      </label>
+      <label>Сервер печати этикеток
+        <input name="printServer" id="f-print" type="text" spellcheck="false" placeholder="192.168.1.10:5000 (необязательно)">
+      </label>
+    </div>
+    <label class="check">
+      <input type="checkbox" id="f-internal">
+      Только внутренние штрихкоды (начинаются с 2) — сканы других штрихкодов пропускаются
+    </label>
+    <div class="actions">
+      <button type="submit" class="primary" id="start-button">Начать</button>
+      <button type="button" id="open-labels">Печать этикеток</button>
+    </div>
+    <p class="error" id="settings-error" role="alert"></p>
+  </form>
+  <div class="card" id="summary-card" hidden>
+    <h2>Последняя синхронизация</h2>
+    <pre id="summary-lines"></pre>
+  </div>
+  <footer class="foot" id="data-dir"></footer>
+</section>
+
+<!-- ======================================================= Рабочий экран -->
+<section id="screen-work" class="screen" hidden>
+  <header class="bar">
+    <button type="button" class="icon" id="back-button" title="Настройки">⚙</button>
+    <h1 id="doc-title">Перемещение</h1>
+    <span class="stores" id="doc-stores"></span>
+    <span class="spacer"></span>
+    <label class="switch" title="Работа по локальной копии остатков без связи">
+      <input type="checkbox" id="offline-toggle">
+      <span>Офлайн</span>
+    </label>
+    <span class="pending" id="pending-label" hidden></span>
+    <span class="sync-time" id="sync-time" hidden></span>
+    <button type="button" id="export-button" hidden title="Выгрузить офлайн-сканы текстом">Экспорт</button>
+    <button type="button" id="sync-button" hidden title="Выгрузить очередь и обновить остатки">⇅ Синхр.</button>
+    <button type="button" id="label-button" hidden title="Печать этикеток">ЭТИК</button>
+  </header>
+
+  <nav class="docs" id="doc-group" role="radiogroup" aria-label="Документ">
+    <button type="button" data-doc="MOVE" role="radio">пер <kbd>F1</kbd></button>
+    <button type="button" data-doc="SUPPLY" role="radio">опр <kbd>F2</kbd></button>
+    <button type="button" data-doc="LOSS" role="radio">спис <kbd>F3</kbd></button>
+  </nav>
+
+  <div class="result card" id="result" aria-live="polite">
+    <div class="result-line" id="result-line"></div>
+    <div class="result-name" id="result-name">Отсканируйте или введите код товара</div>
+    <div class="result-code" id="result-code"></div>
+    <div class="progress" id="progress" hidden></div>
+  </div>
+
+  <form class="input card" id="scan-form" autocomplete="off" novalidate>
+    <label class="code">Код или штрихкод товара
+      <input id="code-input" type="text" inputmode="text" spellcheck="false" autocomplete="off" autofocus>
+    </label>
+    <label class="qty">Кол-во
+      <input id="qty-input" type="text" inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="1">
+    </label>
+    <button type="button" class="primary" id="submit-button">Ввод</button>
+    <p class="keys">Enter — 1 шт. · Tab — ввести количество, затем Enter · Esc — отмена</p>
+  </form>
+
+  <div class="journal card">
+    <div class="journal-head">
+      <h2>Журнал</h2>
+      <span class="queue" id="queue-info"></span>
+      <button type="button" id="clear-journal">Очистить журнал</button>
+    </div>
+    <ol id="journal-list" class="journal-list"></ol>
+    <p class="empty" id="journal-empty">Операций пока нет</p>
+  </div>
+</section>
+
+<!-- ======================================================= Печать этикеток -->
+<section id="screen-labels" class="screen" hidden>
+  <header class="bar">
+    <button type="button" class="icon" id="labels-back" title="Назад">←</button>
+    <h1>Печать этикеток</h1>
+  </header>
+  <form class="card" id="label-form" autocomplete="off" novalidate>
+    <label>Код или штрихкод товара
+      <input id="label-code" type="text" spellcheck="false">
+    </label>
+    <div class="actions">
+      <button type="button" id="label-lookup">Найти название товара</button>
+    </div>
+    <div class="label-product" id="label-product"></div>
+    <label>Количество (по умолчанию 1)
+      <input id="label-count" type="text" inputmode="numeric" placeholder="1">
+    </label>
+    <div class="actions">
+      <button type="submit" class="primary" id="label-print">Печать</button>
+    </div>
+    <p class="status" id="label-status" role="status"></p>
+  </form>
+</section>
+
+<!-- ======================================================= Диалоги -->
+<dialog id="confirm-dialog">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text"></p>
+    <div class="actions">
+      <button value="cancel">Отмена</button>
+      <button value="ok" class="primary" id="confirm-ok">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="export-dialog">
+  <form method="dialog">
+    <h2>Офлайн-сканы (; — разделитель, ;; — конец строки)</h2>
+    <textarea id="export-text" readonly rows="14" spellcheck="false"></textarea>
+    <div class="actions">
+      <button value="close">Закрыть</button>
+      <button type="button" id="export-save">Сохранить .txt</button>
+      <button type="button" class="primary" id="export-copy">Копировать</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="scanner.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
