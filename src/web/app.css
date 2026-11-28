@@ -70,6 +70,9 @@ body.offline .switch span { color: var(--offline); font-weight: 600; }
 
 .result { min-height: 128px; position: relative; }
 .result-line { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; min-height: 34px; }
+.result-buh { font-size: 26px; font-weight: 700; color: #6a1b9a; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.result-buh.zero { color: #2e7d32; }
+.result-buh.minus { color: var(--error); }
 .result-name { font-size: 18px; margin-top: 4px; white-space: pre-line; }
 .result-code { color: var(--muted); margin-top: 4px; white-space: pre-line; }
 .result.error .result-name, .result.error .result-code { color: var(--error); }
@@ -110,3 +113,11 @@ dialog h2 { font-size: 16px; margin-top: 0; }
   .input { grid-template-columns: 1fr 100px; }
   .input button { grid-column: 1 / -1; }
 }
+
+/* Сверка с БУ и голосовые подсказки на экране настроек */
+fieldset.extra { border: 1px solid var(--line); border-radius: 6px; margin: 12px 0 0; padding: 8px 12px 10px; }
+fieldset.extra legend { padding: 0 6px; color: var(--muted); font-size: 13px; }
+details.multi { border: 1px solid var(--line); border-radius: 4px; padding: 6px 10px; max-width: 560px; }
+details.multi summary { cursor: pointer; }
+details.multi[open] summary { margin-bottom: 6px; }
+.hint.error { color: var(--error); }

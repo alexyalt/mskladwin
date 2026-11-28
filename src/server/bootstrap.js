@@ -13,6 +13,8 @@ const { resolveDataDir, dataFiles } = require('./paths');
 const { SettingsStore } = require('./settings');
 const { Session } = require('./session');
 const { createApp } = require('./app');
+const { resolveBuhPath } = require('./buh');
+const { VoiceHints } = require('./voice-hints');
 
 /** Простой файловый лог в `data/logs/app.log` (последние ~1 МБ). */
 function createLogger(logsDir) {
@@ -71,17 +73,33 @@ function bootstrap(options) {
   if (options.hookConsole !== false) hookConsole(logger);
 
   const settings = new SettingsStore(files.settings, options.cipher || null);
+  // Папка EXE: рядом с ней лежат CSV сверки и `sileroTTS` (python, модель).
+  const baseDir = options.baseDir || resolved.base || path.dirname(resolved.dataDir);
+  const buhPath = (name) => {
+    if (!name || path.isAbsolute(name)) return resolveBuhPath(resolved.dataDir, name);
+    const nearExe = resolveBuhPath(baseDir, name);
+    if (fs.existsSync(nearExe)) return nearExe;
+    return resolveBuhPath(resolved.dataDir, name);
+  };
   const session = new Session({
     settings,
     offlinePath: files.offline,
     journalPath: files.journal,
     clientFactory: options.clientFactory,
+    resolveBuhPath: buhPath,
   });
+  const voice = options.voice || new VoiceHints({ baseDir });
+  try {
+    voice.apply(settings.load());
+  } catch (error) {
+    console.error('[voice]', error.message);
+  }
   const app = createApp({
     session,
     settings,
     clientFactory: options.clientFactory,
     printImpl: options.printImpl,
+    voice,
     key: options.key,
     info: {
       version: options.version,
@@ -89,13 +107,14 @@ function bootstrap(options) {
       portable: resolved.portable,
       fallbackDataDir: resolved.fallback,
       passwordEncrypted: Boolean(options.cipher),
+      baseDir,
     },
   });
   console.log(
     `[bootstrap] msklad-portable ${options.version}, данные: ${resolved.dataDir}` +
       (resolved.fallback ? ' (рядом с EXE писать нельзя — запасной каталог)' : ''),
   );
-  return { app, session, settings, files, logger, ...resolved };
+  return { app, session, settings, voice, files, logger, ...resolved, baseDir };
 }
 
 module.exports = { bootstrap, createLogger };

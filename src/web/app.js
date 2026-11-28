@@ -156,6 +156,66 @@
     $('f-loss').value = settings.lossInput || '';
     $('f-print').value = settings.printServer || '';
     $('f-internal').checked = settings.internalBarcodesOnly === true;
+    $('f-buh').checked = settings.buhEnabled === true;
+    $('f-buh-file').value = settings.buhFile || '';
+    var scenarios = settings.voiceScenarios || [];
+    voiceBoxes().forEach(function (box) {
+      box.checked = scenarios.indexOf(box.getAttribute('data-voice')) >= 0;
+    });
+    $('f-voice-python').value = settings.voicePython || '';
+    $('f-voice-model').value = settings.voiceModel || '';
+    $('f-voice-speaker').value = settings.voiceSpeaker || '';
+    updateExtras();
+  }
+
+  function voiceBoxes() {
+    return Array.prototype.slice.call(document.querySelectorAll('#voice-menu input[data-voice]'));
+  }
+
+  function selectedScenarios() {
+    return voiceBoxes()
+      .filter(function (box) {
+        return box.checked;
+      })
+      .map(function (box) {
+        return box.getAttribute('data-voice');
+      });
+  }
+
+  /** Видимость полей и подпись выпадающего меню озвучки. */
+  function updateExtras() {
+    $('buh-file-row').hidden = !$('f-buh').checked;
+    var names = voiceBoxes()
+      .filter(function (box) {
+        return box.checked;
+      })
+      .map(function (box) {
+        return box.getAttribute('data-voice') === 'buh' ? 'Озвучка БУХ' : 'Озвучка остатка';
+      });
+    $('voice-summary').textContent = names.length ? names.join(', ') : 'выключены';
+    $('voice-paths').hidden = names.length === 0;
+  }
+
+  /** Статус файла сверки и голосового воркера под соответствующими блоками. */
+  function renderExtrasStatus(data) {
+    var buh = (data && data.buh) || { enabled: false };
+    var buhEl = $('buh-status');
+    buhEl.classList.toggle('error', Boolean(buh.enabled && (buh.error || !buh.exists)));
+    buhEl.textContent = !buh.enabled
+      ? ''
+      : buh.exists
+        ? 'Файл: ' + buh.path + ' — строк: ' + buh.rows
+        : buh.error || 'Файл не найден';
+    var voice = (data && data.voice) || { enabled: false };
+    var voiceEl = $('voice-status');
+    voiceEl.classList.toggle('error', Boolean(voice.error));
+    voiceEl.textContent = !voice.enabled
+      ? ''
+      : voice.error
+        ? 'Озвучка недоступна: ' + voice.error
+        : voice.running
+          ? 'Озвучка запущена (модель: ' + (voice.model || '') + ')'
+          : 'Озвучка: ожидание запуска';
   }
 
   function settingsPayload() {
@@ -167,6 +227,12 @@
       lossInput: $('f-loss').value,
       printServer: $('f-print').value,
       internalBarcodesOnly: $('f-internal').checked,
+      buhEnabled: $('f-buh').checked,
+      buhFile: $('f-buh-file').value,
+      voiceScenarios: selectedScenarios(),
+      voicePython: $('f-voice-python').value,
+      voiceModel: $('f-voice-model').value,
+      voiceSpeaker: $('f-voice-speaker').value,
     };
   }
 
@@ -175,6 +241,7 @@
       .then(function (data) {
         $('summary-card').hidden = data.lines.length === 0;
         $('summary-lines').textContent = data.lines.join('\n');
+        renderExtrasStatus(data);
       })
       .catch(function () {});
   }
@@ -249,6 +316,11 @@
     result = result || { kind: 'idle' };
     var box = $('result');
     box.classList.toggle('error', result.error === true);
+    var buhEl = $('result-buh');
+    buhEl.hidden = !(result.kind === 'success' && result.buhLine);
+    buhEl.textContent = result.kind === 'success' ? result.buhLine || '' : '';
+    buhEl.classList.toggle('zero', result.buhLeft === 0);
+    buhEl.classList.toggle('minus', typeof result.buhLeft === 'number' && result.buhLeft < 0);
     if (result.kind === 'success') {
       $('result-line').textContent = result.line;
       $('result-name').textContent = result.name;
@@ -326,6 +398,7 @@
             highlight(error ? 'error' : next.result && next.result.neutral ? 'none' : 'success');
           }
           beep(error ? 'error' : 'success');
+          if (!error && next.speech) speakAfterBeep(next.speech);
         } else if (inflight === 0) {
           highlight('none');
         }
@@ -346,6 +419,15 @@
         }
         return next;
       });
+  }
+
+  /** Голосовая подсказка — после сигнала успеха (≈0,2 с), чтобы не наложиться на него. */
+  function speakAfterBeep(text) {
+    setTimeout(function () {
+      api('POST', '/api/voice/say', { text: text }).catch(function () {
+        /* голос не обязателен */
+      });
+    }, 200);
   }
 
   function submit(code, quantity) {
@@ -520,6 +602,21 @@
 
   function bind() {
     $('settings-form').addEventListener('submit', onStart);
+    // Сверка и озвучка применяются сразу: воркер TTS успевает загрузить модель до первого скана.
+    var saveExtras = function () {
+      updateExtras();
+      api('POST', '/api/settings', settingsPayload())
+        .then(renderExtrasStatus)
+        .catch(function () {});
+    };
+    $('f-buh').addEventListener('change', saveExtras);
+    $('f-buh-file').addEventListener('change', saveExtras);
+    $('f-voice-python').addEventListener('change', saveExtras);
+    $('f-voice-model').addEventListener('change', saveExtras);
+    $('f-voice-speaker').addEventListener('change', saveExtras);
+    voiceBoxes().forEach(function (box) {
+      box.addEventListener('change', saveExtras);
+    });
     $('open-labels').addEventListener('click', function () {
       api('POST', '/api/settings', settingsPayload()).then(function () {
         openLabels('settings');

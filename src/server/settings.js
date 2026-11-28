@@ -21,7 +21,42 @@ const DEFAULTS = Object.freeze({
   printServer: '',
   internalBarcodesOnly: false,
   offlineMode: false,
+  // Сверка с бухгалтерским учётом по CSV. Имя файла — относительно каталога данных.
+  buhEnabled: false,
+  buhFile: '',
+  // Голосовые подсказки: набор включённых сценариев из VOICE_SCENARIOS.
+  voiceScenarios: [],
+  voicePython: '',
+  voiceModel: '',
+  voiceSpeaker: '',
 });
+
+/** Сценарии озвучки. Порядок задаёт порядок пунктов в меню настроек. */
+const VOICE_SCENARIOS = Object.freeze(['buh', 'stock']);
+
+/** Строковые поля, которые переносятся из файла настроек как есть. */
+const STRING_FIELDS = Object.freeze([
+  'login',
+  'moveInput',
+  'supplyInput',
+  'lossInput',
+  'printServer',
+  'buhFile',
+  'voicePython',
+  'voiceModel',
+  'voiceSpeaker',
+]);
+
+/** Оставляет только известные сценарии, без дублей: мусор в настройках не должен ломать озвучку. */
+function sanitizeScenarios(value) {
+  if (!Array.isArray(value)) return [];
+  const result = [];
+  for (const item of value) {
+    const name = String(item == null ? '' : item).trim();
+    if (VOICE_SCENARIOS.includes(name) && !result.includes(name)) result.push(name);
+  }
+  return result;
+}
 
 class SettingsStore {
   /**
@@ -36,11 +71,13 @@ class SettingsStore {
   load() {
     const raw = this.file.read({}) || {};
     const settings = { ...DEFAULTS };
-    for (const key of ['login', 'moveInput', 'supplyInput', 'lossInput', 'printServer']) {
+    for (const key of STRING_FIELDS) {
       if (typeof raw[key] === 'string') settings[key] = raw[key];
     }
     settings.internalBarcodesOnly = raw.internalBarcodesOnly === true;
     settings.offlineMode = raw.offlineMode === true;
+    settings.buhEnabled = raw.buhEnabled === true;
+    settings.voiceScenarios = sanitizeScenarios(raw.voiceScenarios);
     settings.password = this._decodePassword(raw);
     return settings;
   }
@@ -69,6 +106,12 @@ class SettingsStore {
       printServer: payload.printServer || '',
       internalBarcodesOnly: payload.internalBarcodesOnly === true,
       offlineMode: payload.offlineMode === true,
+      buhEnabled: payload.buhEnabled === true,
+      buhFile: payload.buhFile || '',
+      voiceScenarios: sanitizeScenarios(payload.voiceScenarios),
+      voicePython: payload.voicePython || '',
+      voiceModel: payload.voiceModel || '',
+      voiceSpeaker: payload.voiceSpeaker || '',
     });
   }
 
@@ -91,6 +134,12 @@ class SettingsStore {
       printServer: settings.printServer,
       internalBarcodesOnly: settings.internalBarcodesOnly,
       offlineMode: settings.offlineMode,
+      buhEnabled: settings.buhEnabled,
+      buhFile: settings.buhFile,
+      voiceScenarios: settings.voiceScenarios.slice(),
+      voicePython: settings.voicePython,
+      voiceModel: settings.voiceModel,
+      voiceSpeaker: settings.voiceSpeaker,
     };
   }
 
@@ -108,4 +157,4 @@ class SettingsStore {
   }
 }
 
-module.exports = { SettingsStore, DEFAULTS };
+module.exports = { SettingsStore, DEFAULTS, VOICE_SCENARIOS, sanitizeScenarios };
