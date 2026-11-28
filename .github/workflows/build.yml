@@ -1,0 +1,122 @@
+name: build
+
+# Проверка и сборка portable EXE.
+#   push / PR  — синтаксис + тесты, сборка EXE как артефакт;
+#   тег v*     — то же плюс GitHub Release с готовым msklad-<версия>-portable.exe.
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+# Релизу нужна запись в contents, остальным — только чтение.
+permissions:
+  contents: write
+
+# Новый коммит в ту же ветку отменяет предыдущую сборку.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '20'
+  # Сертификата подписи нет — не пытаемся его искать (иначе electron-builder
+  # тратит время на поиск в хранилище и в логах появляется шум).
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+jobs:
+  # Линтер и тесты не зависят от платформы — гоняем их на Linux, это дешевле.
+  check:
+    name: синтаксис и тесты
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Зависимости
+        run: npm ci --no-audit --no-fund
+
+      - name: Синтаксис
+        run: npm run lint
+
+      - name: Тесты
+        run: npm test
+
+  # Сборка одним файлом: electron-builder portable, x64.
+  build:
+    name: portable EXE
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Зависимости
+        run: npm ci --no-audit --no-fund
+
+      # Версия тега должна совпадать с package.json, иначе EXE уедет
+      # в релиз с чужим номером в имени файла.
+      - name: Сверка версии тега с package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p "require('./package.json').version")"
+          echo "тег: $tag, package.json: $pkg"
+          if [ "$tag" != "$pkg" ]; then
+            echo "::error::тег $GITHUB_REF_NAME не совпадает с версией $pkg в package.json"
+            exit 1
+          fi
+
+      - name: Сборка portable
+        run: npm run dist
+
+      - name: Контрольные суммы
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          ls -la
+          sha256sum msklad-*-portable.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Артефакт
+        uses: actions/upload-artifact@v4
+        with:
+          name: msklad-portable-${{ github.sha }}
+          path: |
+            dist/msklad-*-portable.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Релиз
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Тег мог уже получить черновик релиза — тогда доливаем файлы.
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" \
+              --title "Msklad Scanner $GITHUB_REF_NAME" \
+              --generate-notes
+          fi
+          gh release upload "$GITHUB_REF_NAME" \
+            dist/msklad-*-portable.exe \
+            dist/SHA256SUMS.txt \
+            --clobber
