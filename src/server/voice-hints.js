@@ -107,7 +107,9 @@ class VoiceHints {
     const enabled = this.scenarios.length > 0;
     const config = this.configFor(settings);
     const signature = enabled ? JSON.stringify(config) : '';
-    if (signature === this.signature) return this.status();
+    // Та же конфигурация и воркер исправен — ничего не делаем; после ошибки (не было модели)
+    // повторное сохранение настроек пробует запустить заново.
+    if (signature === this.signature && !this.voice.disabled) return this.status();
     this.signature = signature;
     this.config = config;
     this.voice.stop();

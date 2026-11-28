@@ -155,6 +155,8 @@ if (!app.requestSingleInstanceLock()) {
         isPackaged: app.isPackaged,
         cipher: cipher(),
         dataDir: resolved.dataDir,
+        // папка EXE: там ищутся CSV сверки и sileroTTS (python, модель)
+        baseDir: resolved.base,
       });
       server = boot.app;
       const { entry } = await server.listen(PREFERRED_PORT);
