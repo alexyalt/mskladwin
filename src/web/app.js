@@ -15,8 +15,43 @@
   var info = {};
   var inflight = 0;
   var highlightTimer = null;
+  var pollTimer = null;
   var screen = 'settings';
   var labelsReturn = 'settings';
+
+  /**
+   * Пока длинная команда выполняется, состояние опрашивается отдельно.
+   *
+   * Сервер снимает с очереди каждую выгруженную строку сразу, но ответ на
+   * `/api/sync` приходит один раз в конце — до него счётчик неотправленных
+   * показывал бы значение на момент нажатия кнопки. Опрос делает его живым.
+   */
+  var POLL_MS = 600;
+
+  function startPolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(function () {
+      if (inflight === 0 && !(state && state.syncing)) {
+        stopPolling();
+        return;
+      }
+      api('GET', '/api/state')
+        .then(function (next) {
+          // Ответ команды главнее: если операция уже завершилась, опрос устарел.
+          if (inflight === 0 && !(state && state.syncing)) return;
+          render(next);
+        })
+        .catch(function () {
+          /* опрос не должен мешать работе */
+        });
+    }, POLL_MS);
+  }
+
+  function stopPolling() {
+    if (!pollTimer) return;
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
 
   // ------------------------------------------------------------------ API
 
@@ -231,6 +266,15 @@
 
   function renderJournal(entries) {
     var list = $('journal-list');
+    // Во время синхронизации экран перерисовывается по опросу, а журнал в это
+    // время не меняется — незачем пересобирать список на каждой итерации.
+    var signature = entries
+      .map(function (entry) {
+        return entry.seq + (entry.failed ? '!' : '') + (entry.offline ? '*' : '');
+      })
+      .join(',');
+    if (signature === renderJournal.signature) return;
+    renderJournal.signature = signature;
     list.textContent = '';
     $('journal-empty').hidden = entries.length > 0;
     entries.forEach(function (entry) {
@@ -271,6 +315,7 @@
     inflight += 1;
     highlight('sending');
     $('progress').hidden = false;
+    startPolling();
     return api('POST', path, body)
       .then(function (next) {
         inflight -= 1;
@@ -295,7 +340,10 @@
         if (error.status === 401) toast('Сессия устарела — перезапустите приложение');
       })
       .then(function (next) {
-        if (inflight === 0) $('progress').hidden = !(state && state.syncing);
+        if (inflight === 0) {
+          $('progress').hidden = !(state && state.syncing);
+          if (!(state && state.syncing)) stopPolling();
+        }
         return next;
       });
   }
