@@ -24,7 +24,7 @@ Portable EXE `msklad-<версия>-portable.exe`: Electron + встроенны
 - [ ] Отладка на тестовом аккаунте МойСклад
 - [x] GitHub Actions: windows-latest, electron-builder --win portable, artifact + Release
 - [x] ARCHITECTURE.md, README.md, WORKBOOK.md (этот файл), package-lock.json
-- [ ] Merge в main, релиз v1.0.0
+- [x] Merge в main, релиз v1.0.0
 
 ## Журнал
 
@@ -50,6 +50,17 @@ Portable EXE `msklad-<версия>-portable.exe`: Electron + встроенны
 - Ограничение окружения: portable-таргет собирается только на Windows или под Wine —
   локально на Linux проверены лишь `npm run lint` и `npm test` (36/36), сам EXE
   проверяется первой сборкой в Actions.
+
+## Итог итерации
+
+- Ветка влита в `main` (fast-forward, 2340cf4), тег `v1.0.0`, релиз
+  https://github.com/alexyalt/mskladwin/releases/tag/v1.0.0 с
+  `msklad-1.0.0-portable.exe` (67,98 МиБ) и `SHA256SUMS.txt`.
+- Сборка в Actions проверена не только по статусу джобы: EXE распакован (NSIS → `app-64.7z`
+  → `app.asar`), внутри ровно `src/**` и `package.json`, манифест `Msklad Scanner.exe` —
+  `requestedExecutionLevel level="asInvoker"`, то есть без UAC. Скачанный из релиза файл
+  сверен с приложенными контрольными суммами.
+- Первая сборка на `windows-latest` заняла ~7 минут; отчёт о шагах — в Actions.
 
 ## Перенос на следующую итерацию
 
