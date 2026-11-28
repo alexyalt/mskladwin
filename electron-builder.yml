@@ -14,6 +14,10 @@ files:
   - "!**/*.map"
 
 asar: true
+# Python-воркер озвучки должен лежать обычным файлом: python не читает из app.asar.
+# Сама библиотека Silero (torch, модель) в EXE не входит — она в папке sileroTTS рядом с EXE.
+asarUnpack:
+  - src/tts/**
 compression: maximum
 
 win:

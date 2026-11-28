@@ -135,12 +135,20 @@ function createApp(options) {
   const { session, settings } = options;
   const key = options.key || crypto.randomBytes(24).toString('hex');
   const printImpl = options.printImpl || labels.print;
+  // Голосовые подсказки необязательны: без них (тесты, старый bootstrap) — просто тишина.
+  const voice = options.voice || null;
+  const voiceStatus = () => (voice ? voice.status() : { enabled: false });
   let port = 0;
 
   const routes = {
     'GET /api/info': () => ({ ...options.info, dataDir: options.info.dataDir }),
     'GET /api/state': () => session.state(),
-    'GET /api/summary': () => ({ lines: session.summary(), settings: settings.publicView() }),
+    'GET /api/summary': () => ({
+      lines: session.summary(),
+      settings: settings.publicView(),
+      buh: session.buhStatus(settings.load()),
+      voice: voiceStatus(),
+    }),
     'POST /api/start': async (body) => {
       const outcome = await session.start(body || {});
       return { ...session.state(), warnings: outcome.warnings };
@@ -154,9 +162,19 @@ function createApp(options) {
       return session.state();
     },
     'POST /api/scan': async (body) => {
-      await session.submit(body.code, body.quantity, body.docType);
-      return session.state();
+      const result = await session.submit(body.code, body.quantity, body.docType);
+      const state = session.state();
+      // Готовая фраза для озвучки; интерфейс отдаёт её в /api/voice/say после звука успеха.
+      state.speech = voice && result ? voice.speechFor(result) : '';
+      return state;
     },
+    'POST /api/voice/say': (body) => {
+      const text = String(body.text || '').trim();
+      const spoken = voice && text ? voice.say(text) : false;
+      return { spoken, voice: voiceStatus() };
+    },
+    'GET /api/voice': () => voiceStatus(),
+    'POST /api/buh/check': () => session.buhStatus(settings.load()),
     'POST /api/remove': async (body) => {
       await session.remove(body.seq);
       return session.state();
@@ -185,8 +203,20 @@ function createApp(options) {
       }
       if (typeof body.password === 'string' && body.password) next.password = body.password;
       if (typeof body.internalBarcodesOnly === 'boolean') next.internalBarcodesOnly = body.internalBarcodesOnly;
+      if (typeof body.buhEnabled === 'boolean') next.buhEnabled = body.buhEnabled;
+      for (const field of ['buhFile', 'voicePython', 'voiceModel', 'voiceSpeaker']) {
+        if (typeof body[field] === 'string') next[field] = body[field].trim();
+      }
+      if (Array.isArray(body.voiceScenarios)) next.voiceScenarios = body.voiceScenarios;
       settings.save(next);
-      return settings.publicView();
+      if (voice) {
+        try {
+          voice.apply(settings.load());
+        } catch (error) {
+          console.error('[voice]', error.message);
+        }
+      }
+      return { ...settings.publicView(), buh: session.buhStatus(settings.load()), voice: voiceStatus() };
     },
     'POST /api/label/lookup': async (body) => {
       const code = String(body.code || '').trim();
@@ -302,6 +332,7 @@ function createApp(options) {
       });
     },
     close() {
+      if (voice) voice.stop();
       return new Promise((resolve) => server.close(() => resolve()));
     },
     get port() {

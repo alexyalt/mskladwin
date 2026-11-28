@@ -134,8 +134,6 @@ class Session {
     // Сверка с бухучётом: имя файла из настроек → абсолютный путь (решает bootstrap).
     this.resolveBuhPath = deps.resolveBuhPath || ((name) => name);
     this.buhBook = null;
-    // Подписчики на успешные сканы (голосовые подсказки и т.п.). Сессия о них ничего не знает.
-    this.scanListeners = [];
 
     this.started = false;
     this.move = null;
@@ -184,11 +182,6 @@ class Session {
   }
 
   // ------------------------------------------------------------ сверка с БУ
-
-  /** Подписка на успешный скан: `fn(result)`. Ошибка подписчика не ломает сканирование. */
-  onScan(fn) {
-    if (typeof fn === 'function') this.scanListeners.push(fn);
-  }
 
   /** Таблица сверки, если она включена в настройках и задано имя файла; иначе null. */
   buh(settings = this.settings.load()) {
@@ -422,13 +415,6 @@ class Session {
       offline: this.offline,
       error: false,
     };
-    for (const listener of this.scanListeners) {
-      try {
-        listener(this.result);
-      } catch (error) {
-        console.error('[scan-listener]', error.message);
-      }
-    }
     return this.result;
   }
 

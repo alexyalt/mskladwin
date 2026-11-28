@@ -41,6 +41,45 @@
       <input type="checkbox" id="f-internal">
       Только внутренние штрихкоды (начинаются с 2) — сканы других штрихкодов пропускаются
     </label>
+    <fieldset class="extra">
+      <legend>Сверка с бухгалтерским учётом</legend>
+      <label class="check">
+        <input type="checkbox" id="f-buh">
+        Проводить сверку с БУ (csv) — в офлайн-режиме
+      </label>
+      <label id="buh-file-row">Файл CSV (buh_code;buh_qty;scan_qty;ms_stock;buh_left)
+        <input name="buhFile" id="f-buh-file" type="text" spellcheck="false" placeholder="buh.csv — рядом с EXE, в папке data или полный путь">
+      </label>
+      <p class="hint" id="buh-status"></p>
+    </fieldset>
+
+    <fieldset class="extra">
+      <legend>Голосовые подсказки (Silero TTS)</legend>
+      <details class="multi" id="voice-menu">
+        <summary id="voice-summary">выключены</summary>
+        <label class="check"><input type="checkbox" data-voice="buh"> Озвучка БУХ — «10 БУХ 8»: остаток на складе и по бухучёту</label>
+        <label class="check"><input type="checkbox" data-voice="stock"> Озвучка остатка — остаток на исходном складе после скана</label>
+      </details>
+      <div class="grid" id="voice-paths">
+        <label>Python
+          <input id="f-voice-python" type="text" spellcheck="false" placeholder="авто: sileroTTS\python\python.exe или python">
+        </label>
+        <label>Модель
+          <input id="f-voice-model" type="text" spellcheck="false" placeholder="авто: sileroTTS\model\v5_ru.pt">
+        </label>
+        <label>Голос
+          <select id="f-voice-speaker">
+            <option value="">baya (по умолчанию)</option>
+            <option value="aidar">aidar</option>
+            <option value="kseniya">kseniya</option>
+            <option value="xenia">xenia</option>
+            <option value="eugene">eugene</option>
+          </select>
+        </label>
+      </div>
+      <p class="hint" id="voice-status"></p>
+    </fieldset>
+
     <div class="actions">
       <button type="submit" class="primary" id="start-button">Начать</button>
       <button type="button" id="open-labels">Печать этикеток</button>
@@ -80,6 +119,7 @@
 
   <div class="result card" id="result" aria-live="polite">
     <div class="result-line" id="result-line"></div>
+    <div class="result-buh" id="result-buh" hidden></div>
     <div class="result-name" id="result-name">Отсканируйте или введите код товара</div>
     <div class="result-code" id="result-code"></div>
     <div class="progress" id="progress" hidden></div>

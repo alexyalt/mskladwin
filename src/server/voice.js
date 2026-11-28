@@ -119,6 +119,7 @@ class Voice {
       child = this.spawnImpl(python, [script, '--model', model, '--speaker', speaker], {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' },
       });
     } catch (error) {
       this._disable(`не удалось запустить python: ${error.message}`);
