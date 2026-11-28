@@ -12,9 +12,11 @@
   },
   "scripts": {
     "start": "electron .",
+    "start:browser": "electron . --browser",
     "server": "node src/server/standalone.js",
     "test": "node --test test/",
-    "dist": "electron-builder --win portable --config electron-builder.yml",
+    "lint": "node scripts/check-syntax.js",
+    "dist": "electron-builder --win portable --x64 --publish never --config electron-builder.yml",
     "dist:dir": "electron-builder --dir --config electron-builder.yml"
   },
   "devDependencies": {
