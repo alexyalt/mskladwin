@@ -1,0 +1,721 @@
+'use strict';
+
+/**
+ * Рабочая сессия — порт `MainViewModel` + `SettingsViewModel` Android-версии.
+ *
+ * Состояние живёт на сервере (в процессе Electron), браузер только отображает его и
+ * присылает команды. Поэтому перезагрузка страницы ничего не теряет, а всё, что должно
+ * пережить перезапуск, сразу пишется в `data/` (настройки, офлайн-снимок с очередью,
+ * журнал).
+ *
+ * Отличие от Android: там повторный ввод во время отправки отбрасывался (камера сама
+ * сканирует повторно). Сканер-клавиатура этого не делает — каждый код, отправленный
+ * быстрее ответа МойСклад, был бы потерян. Здесь все операции выстраиваются в очередь
+ * (`Mutex`) и выполняются строго по одной, в порядке поступления.
+ */
+
+const { DocumentType, DOC, LIMITS, M } = require('./model');
+const { ApiError, createClient } = require('./moysklad');
+const { DocumentRepository } = require('./documents');
+const offline = require('./offline');
+const { JsonFile } = require('./store');
+const { Journal } = require('./journal');
+const { formatQuantity, withUom, parseQuantity, formatTime } = require('./format');
+
+const EPS = LIMITS.EPSILON;
+
+/** Последовательное выполнение асинхронных операций. */
+class Mutex {
+  constructor() {
+    this.tail = Promise.resolve();
+    this.pending = 0;
+  }
+
+  run(task) {
+    this.pending += 1;
+    const result = this.tail.then(task);
+    this.tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result.finally(() => {
+      this.pending -= 1;
+    });
+  }
+
+  get busy() {
+    return this.pending > 0;
+  }
+}
+
+/** Файл офлайн-данных: снимок + очередь, документы, итог последней синхронизации. */
+class OfflineStore {
+  constructor(filePath) {
+    this.file = new JsonFile(filePath);
+  }
+
+  _raw() {
+    const raw = this.file.read({}) || {};
+    return typeof raw === 'object' ? raw : {};
+  }
+
+  _patch(changes) {
+    this.file.write({ ...this._raw(), ...changes });
+  }
+
+  load() {
+    return offline.normalizeSnapshot(this._raw().snapshot);
+  }
+
+  save(snapshot) {
+    const { items, pending, moveId, moveName, savedAt, sourceName, targetName } = snapshot;
+    this._patch({ snapshot: { moveId, moveName, savedAt, sourceName, targetName, items, pending } });
+  }
+
+  /** Убирает остатки, но не очередь: неотправленные позиции терять нельзя. */
+  clearRemnants() {
+    const pending = this.load().pending;
+    this.save({ ...offline.emptySnapshot(), pending });
+  }
+
+  clearPending() {
+    const snapshot = this.load();
+    if (snapshot.pending.length === 0) return;
+    this.save({ ...snapshot, pending: [] });
+  }
+
+  docs() {
+    const list = Array.isArray(this._raw().docs) ? this._raw().docs : [];
+    const result = {};
+    for (const doc of list) {
+      if (doc && DOC[doc.type] && doc.id && doc.store && doc.store.href) result[doc.type] = doc;
+    }
+    return result;
+  }
+
+  saveDocs(docs) {
+    this._patch({ docs: docs.filter(Boolean) });
+  }
+
+  lastSyncAt() {
+    return Number(this._raw().lastSyncAt) || 0;
+  }
+
+  lastSyncLines() {
+    const lines = this._raw().lastSyncLines;
+    return Array.isArray(lines) ? lines.map(String) : [];
+  }
+
+  saveLastSync(at, lines) {
+    this._patch({ lastSyncAt: at, lastSyncLines: lines.filter((line) => String(line).trim()) });
+  }
+}
+
+/** Ключ строки очереди для подсветки отвергнутых сервером позиций. */
+const keyOf = (type, href) => `${type}|${href}`;
+
+class Session {
+  /**
+   * @param {object} deps
+   * @param {import('./settings').SettingsStore} deps.settings
+   * @param {string} deps.offlinePath
+   * @param {string} deps.journalPath
+   * @param {(settings: object) => object} [deps.clientFactory] клиент API (подменяется в тестах)
+   * @param {() => number} [deps.now]
+   */
+  constructor(deps) {
+    this.settings = deps.settings;
+    this.offlineStore = new OfflineStore(deps.offlinePath);
+    this.journal = new Journal(deps.journalPath);
+    this.clientFactory = deps.clientFactory || ((s) => createClient({ login: s.login, password: s.password }));
+    this.now = deps.now || (() => Date.now());
+    this.mutex = new Mutex();
+
+    this.started = false;
+    this.move = null;
+    this.docs = {};
+    this.repository = null;
+    this.snapshot = offline.emptySnapshot();
+    this.offline = false;
+    this.docType = DocumentType.MOVE;
+    this.failedKeys = new Set();
+    this.result = { kind: 'idle' };
+    this.syncing = false;
+
+    const stored = this.journal.load();
+    this.entries = stored.entries;
+    this.nextSeq = Math.max(stored.nextSeq, (this.entries[0] ? this.entries[0].seq : 0) + 1);
+  }
+
+  // ------------------------------------------------------------ состояние для UI
+
+  state() {
+    const settings = this.settings.publicView();
+    const snapshot = this.snapshot;
+    return {
+      started: this.started,
+      settings,
+      docs: Object.fromEntries(
+        Object.values(DocumentType).map((type) => [type, this.docFor(type) ? this.docView(type) : null]),
+      ),
+      docType: this.docType,
+      offline: this.offline,
+      syncing: this.syncing,
+      busy: this.mutex.busy,
+      pendingCount: snapshot.pending.length,
+      hasSnapshot: hasData(snapshot),
+      lastSyncAt: this.offlineStore.lastSyncAt(),
+      lastSyncText: formatTime(this.offlineStore.lastSyncAt()),
+      journal: this.entries.map((entry) => ({
+        ...entry,
+        letter: DOC[entry.docType].letter,
+        quantityText: withUom(entry.quantity, entry.uom),
+        failed: this.failedKeys.has(keyOf(entry.docType, entry.productHref)) && entry.offline,
+      })),
+      result: this.result,
+    };
+  }
+
+  docView(type) {
+    const doc = this.docFor(type);
+    return {
+      type,
+      id: doc.id,
+      name: doc.name,
+      title: DOC[type].title,
+      store: doc.store ? doc.store.name : '',
+      target: doc.target ? doc.target.name : '',
+    };
+  }
+
+  /** Сводка на экране настроек: время и строки последней синхронизации, размер очереди. */
+  summary() {
+    const lines = this.offlineStore.lastSyncLines().slice();
+    const at = this.offlineStore.lastSyncAt();
+    if (at > 0) lines.unshift(`Время: ${formatDateTime(at)}`);
+    const pending = this.offlineStore.load().pending.length;
+    if (pending > 0) lines.push(M.offlinePendingInSnapshot(pending));
+    return lines;
+  }
+
+  // ------------------------------------------------------------ старт (экран настроек)
+
+  /**
+   * Сохраняет настройки, находит документы, открывает рабочий экран. Перемещение
+   * обязательно, оприходование и списание — если заданы (ошибка по ним не мешает старту,
+   * как и в Android-версии).
+   */
+  start(input) {
+    return this.mutex.run(async () => {
+      const current = this.settings.load();
+      const next = {
+        ...current,
+        login: str(input.login, current.login).trim(),
+        // Пустое поле пароля означает «оставить сохранённый».
+        password: input.password ? String(input.password) : current.password,
+        moveInput: str(input.moveInput, current.moveInput).trim(),
+        supplyInput: str(input.supplyInput, current.supplyInput).trim(),
+        lossInput: str(input.lossInput, current.lossInput).trim(),
+        printServer: str(input.printServer, current.printServer).trim(),
+      };
+      this.settings.save(next);
+      if (!next.login || !next.password) throw new ApiError(M.needLogin);
+
+      const repository = new DocumentRepository(this.clientFactory(next));
+      const move = await repository.findDocument(DocumentType.MOVE, next.moveInput);
+      const extra = [];
+      const warnings = [];
+      for (const [type, value] of [
+        [DocumentType.SUPPLY, next.supplyInput],
+        [DocumentType.LOSS, next.lossInput],
+      ]) {
+        if (!value) continue;
+        try {
+          extra.push(await repository.findDocument(type, value));
+        } catch (error) {
+          if (!(error instanceof ApiError)) throw error;
+          warnings.push(`${DOC[type].title}: ${error.message}`);
+        }
+      }
+      this.offlineStore.saveDocs([move, ...extra]);
+      this.open(repository, move, next);
+      if (warnings.length > 0) {
+        this.result = { kind: 'synced', message: 'Документ не найден', detail: warnings.join('\n'), error: true };
+      }
+      return { warnings };
+    });
+  }
+
+  /** Аналог `MainViewModel.init`. */
+  open(repository, move, settings) {
+    this.repository = repository;
+    this.move = move;
+    this.docs = { ...this.offlineStore.docs(), [DocumentType.MOVE]: move };
+    this.offline = settings.offlineMode === true;
+    this.snapshot = this.offlineStore.load();
+    // Остатки, оставшиеся с прошлого офлайна, не нужны: при включении они грузятся заново.
+    if (!this.offline && this.snapshot.pending.length === 0 && hasData(this.snapshot)) {
+      this.offlineStore.clearRemnants();
+      this.snapshot = this.offlineStore.load();
+    }
+    if (!this.docFor(this.docType)) this.docType = DocumentType.MOVE;
+    this.failedKeys = new Set();
+    this.result = { kind: 'idle' };
+    this.started = true;
+  }
+
+  /** Возврат на экран настроек. Очередь и журнал остаются на диске. */
+  stop() {
+    return this.mutex.run(async () => {
+      this.started = false;
+      this.result = { kind: 'idle' };
+    });
+  }
+
+  setDocType(type) {
+    if (!DOC[type]) throw new ApiError('Неизвестный тип документа');
+    if (!this.docFor(type)) throw new ApiError(M.documentNotConfigured(DOC[type].title));
+    this.docType = type;
+  }
+
+  // ------------------------------------------------------------ ввод позиции
+
+  /**
+   * Одна позиция: код + количество (пустое количество = 1). `type` — документ на момент
+   * ввода: пока позиция стоит в очереди, пользователь может переключить документ, и
+   * отправиться она должна туда, куда её сканировали.
+   */
+  submit(code, quantityText, type) {
+    const docType = type && DOC[type] ? type : this.docType;
+    return this.mutex.run(async () => {
+      this.requireStarted();
+      const trimmed = String(code == null ? '' : code).trim();
+      if (!trimmed) return this.fail(M.codeRequired);
+      const quantity = parseQuantity(quantityText);
+      if (quantity === null) return this.fail(M.quantityInvalid);
+      if (this.offline) return this.submitOffline(trimmed, quantity, docType);
+
+      const doc = this.docFor(docType);
+      if (!doc) return this.fail(M.documentNotConfigured(DOC[docType].title));
+      try {
+        const added = await this.repository.addItem(doc, trimmed, quantity);
+        return this.onAdded(added);
+      } catch (error) {
+        return this.fail(messageOf(error));
+      }
+    });
+  }
+
+  submitOffline(code, quantity, type) {
+    const snapshot = this.snapshot;
+    if (!hasData(snapshot)) return this.fail(M.offlineNoData);
+    if (!this.docFor(type)) return this.fail(M.documentNotConfigured(DOC[type].title));
+    const item = offline.findItem(snapshot, code);
+    if (!item) return this.fail(M.offlineProductMissing(code));
+    const available = offline.available(snapshot, item.href);
+    if (type !== DocumentType.SUPPLY && quantity > available + EPS) {
+      return this.fail(M.offlineInsufficient(formatQuantity(Math.max(available, 0))));
+    }
+    const sourceBefore = offline.sourceQty(snapshot, item.href);
+    const targetBefore = offline.targetQty(snapshot, item.href);
+    this.snapshot = offline.withPending(snapshot, {
+      type,
+      productHref: item.href,
+      code: item.code || code,
+      name: item.name,
+      quantity,
+      uom: item.uom,
+    });
+    this.offlineStore.save(this.snapshot);
+
+    let sourceAfter;
+    let targetAfter = 0;
+    if (type === DocumentType.SUPPLY) sourceAfter = sourceBefore + quantity;
+    else sourceAfter = sourceBefore - quantity;
+    if (type === DocumentType.MOVE) targetAfter = targetBefore + quantity;
+
+    return this.onAdded({
+      docType: type,
+      productName: item.name,
+      productCode: item.code,
+      productHref: item.href,
+      quantity,
+      uom: item.uom,
+      sourceAfter,
+      targetAfter,
+      storeBefore: sourceBefore,
+    });
+  }
+
+  onAdded(added) {
+    this.recordScan(added);
+    this.result = {
+      kind: 'success',
+      docType: added.docType,
+      name: added.productName,
+      code: added.productCode,
+      codeLine: `код: ${added.productCode}`,
+      line: resultLine(added),
+      offline: this.offline,
+      error: false,
+    };
+    return this.result;
+  }
+
+  // ------------------------------------------------------------ журнал
+
+  /**
+   * Удаление строки журнала. Неотправленная позиция снимается с очереди, отправленная —
+   * удаляется из документа МойСклад (только онлайн).
+   */
+  remove(seq) {
+    return this.mutex.run(async () => {
+      this.requireStarted();
+      const entry = this.entries.find((e) => e.seq === Number(seq));
+      if (!entry) return this.fail('Запись журнала не найдена');
+      const stored = this.offlineStore.load();
+      const queued = offline.pendingQuantity(stored, entry.docType, entry.productHref);
+      if (entry.offline || queued >= entry.quantity - EPS) {
+        this.snapshot = offline.withoutPendingType(
+          stored,
+          entry.docType,
+          entry.productHref,
+          Math.min(entry.quantity, queued),
+        );
+        this.offlineStore.save(this.snapshot);
+        if (offline.pendingQuantity(this.snapshot, entry.docType, entry.productHref) <= EPS) {
+          this.failedKeys.delete(keyOf(entry.docType, entry.productHref));
+        }
+        this.dropEntry(entry.seq);
+        return this.removed(entry);
+      }
+      if (this.offline) return this.syncFail(M.removeOfflineAlreadySent);
+      const doc = this.docFor(entry.docType);
+      if (!doc) return this.fail(M.documentNotConfigured(DOC[entry.docType].title));
+      try {
+        await this.repository.removeQuantity(doc, entry.productHref, entry.name, entry.quantity);
+        this.dropEntry(entry.seq);
+        return this.removed(entry);
+      } catch (error) {
+        return this.fail(messageOf(error));
+      }
+    });
+  }
+
+  removed(entry) {
+    this.result = {
+      kind: 'removed',
+      message: `Удалено из документа «${DOC[entry.docType].title.toLowerCase()}»: ${entry.name} × ${withUom(
+        entry.quantity,
+        entry.uom,
+      )}`,
+      detail: `код: ${entry.code}`,
+      error: false,
+    };
+    return this.result;
+  }
+
+  clearJournal() {
+    return this.mutex.run(async () => {
+      const dropped = this.offlineStore.load().pending.length;
+      this.offlineStore.clearPending();
+      this.snapshot = this.offlineStore.load();
+      this.failedKeys = new Set();
+      this.entries = [];
+      this.nextSeq = 1;
+      this.journal.clear();
+      this.result = {
+        kind: 'synced',
+        message: M.journalCleared,
+        detail: dropped > 0 ? M.journalClearedPending(dropped) : '',
+        error: false,
+        neutral: true,
+      };
+      return this.result;
+    });
+  }
+
+  /** Текстовая выгрузка неотправленных офлайн-позиций: `X;код;кол-во;;`. */
+  exportText() {
+    return offline.exportText(this.offlineStore.load().pending);
+  }
+
+  // ------------------------------------------------------------ офлайн и синхронизация
+
+  setOffline(on) {
+    return this.mutex.run(async () => {
+      this.requireStarted();
+      if (on === this.offline) return this.result;
+      return on ? this.enableOffline() : this.disableOffline();
+    });
+  }
+
+  async enableOffline() {
+    this.syncing = true;
+    try {
+      const fresh = await this.repository.loadSnapshot(
+        this.move,
+        this.docs[DocumentType.SUPPLY],
+        this.docs[DocumentType.LOSS],
+      );
+      // Неотправленная очередь переживает перезагрузку остатков.
+      this.snapshot = { ...fresh, pending: this.offlineStore.load().pending };
+      this.offlineStore.save(this.snapshot);
+      this.applyOffline(true);
+      const title = M.offlineLoaded(formatTime(this.stampSync()));
+      const summary = this.summaryLines();
+      this.saveSyncResult([title, ...summary]);
+      this.result = { kind: 'synced', message: [title, ...summary].join('\n'), detail: '', error: false };
+    } catch (error) {
+      const reason = messageOf(error);
+      this.snapshot = this.offlineStore.load();
+      if (hasData(this.snapshot)) {
+        this.applyOffline(true);
+        this.result = {
+          kind: 'synced',
+          message: M.offlineLoadFailedOld(reason, formatTime(this.snapshot.savedAt)),
+          detail: '',
+          error: true,
+        };
+      } else {
+        this.applyOffline(false);
+        this.syncFail(M.offlineLoadFailed(reason));
+      }
+    } finally {
+      this.syncing = false;
+    }
+    return this.result;
+  }
+
+  async disableOffline() {
+    this.snapshot = this.offlineStore.load();
+    if (this.snapshot.pending.length === 0) return this.goOnline(0);
+    this.syncing = true;
+    try {
+      const outcome = await this.pushQueue();
+      if (this.snapshot.pending.length === 0) return this.goOnline(outcome.sent);
+      return this.reportLeftovers(outcome);
+    } catch (error) {
+      const lines = [M.syncAutoFailed(messageOf(error)), this.pendingLeft()];
+      this.stampSync();
+      this.saveSyncResult(lines);
+      return this.syncFail(lines[0], lines[1]);
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  goOnline(sent) {
+    this.offlineStore.clearRemnants();
+    this.snapshot = this.offlineStore.load();
+    this.failedKeys = new Set();
+    this.markAllSent();
+    this.applyOffline(false);
+    const message = sent > 0 ? M.syncAutoDone(sent) : M.offlineOffNothing;
+    if (sent > 0) {
+      this.stampSync();
+      this.saveSyncResult([message, M.offlineRemnantsCleared]);
+    }
+    this.result = { kind: 'synced', message, detail: M.offlineRemnantsCleared, error: false };
+    return this.result;
+  }
+
+  /** Кнопка синхронизации (только офлайн): выгрузить очередь и перечитать остатки. */
+  sync() {
+    return this.mutex.run(async () => {
+      this.requireStarted();
+      this.syncing = true;
+      try {
+        const outcome = await this.pushQueue();
+        if (this.snapshot.pending.length > 0) return this.reportLeftovers(outcome);
+        this.markAllSent();
+        const fresh = await this.repository.loadSnapshot(
+          this.move,
+          this.docs[DocumentType.SUPPLY],
+          this.docs[DocumentType.LOSS],
+        );
+        this.snapshot = { ...fresh, pending: this.offlineStore.load().pending };
+        this.offlineStore.save(this.snapshot);
+        const time = formatTime(this.stampSync());
+        const title =
+          outcome.sent > 0 ? `${M.syncDone(outcome.sent)} · ${M.offlineLoaded(time)}` : `${M.syncNothing} · ${time}`;
+        const summary = this.summaryLines();
+        this.saveSyncResult([title, ...summary]);
+        this.result = { kind: 'synced', message: [title, ...summary].join('\n'), detail: '', error: false };
+        return this.result;
+      } catch (error) {
+        const lines = [M.syncAborted(messageOf(error)), this.pendingLeft()];
+        this.stampSync();
+        this.saveSyncResult(lines);
+        return this.syncFail(lines[0], lines[1]);
+      } finally {
+        this.syncing = false;
+      }
+    });
+  }
+
+  async pushQueue() {
+    const pending = this.snapshot.pending;
+    if (pending.length === 0) return { sent: 0, skipped: [], failed: [] };
+    this.failedKeys = new Set();
+    const outcome = await this.repository.pushPending(this.docs, pending, {
+      onSent: (line) => {
+        this.snapshot = offline.baked(this.snapshot, line);
+        this.offlineStore.save(this.snapshot);
+        this.markSent(line.type, line.productHref);
+      },
+    });
+    this.failedKeys = new Set(outcome.failed.map((f) => keyOf(f.line.type, f.line.productHref)));
+    return outcome;
+  }
+
+  reportLeftovers(outcome) {
+    const lines = [];
+    if (outcome.sent > 0) lines.push(M.syncDone(outcome.sent));
+    if (outcome.skipped.length > 0) {
+      const types = [...new Set(outcome.skipped.map((line) => line.type))].map((t) => DOC[t].title);
+      lines.push(M.syncSkipped(types.join(', ')));
+    }
+    if (outcome.failed.length > 0) {
+      lines.push(
+        M.syncFailedLines(
+          outcome.failed.length,
+          outcome.failed.map((f) => `${DOC[f.line.type].letter} ${f.line.code}`).join(', '),
+        ),
+      );
+    }
+    const detail = outcome.failed[0] ? M.syncFailedReason(outcome.failed[0].reason) : this.pendingLeft();
+    this.stampSync();
+    this.saveSyncResult([...lines, detail]);
+    return this.syncFail(lines.join('\n'), detail);
+  }
+
+  summaryLines() {
+    const live = offline.effective(this.snapshot);
+    return [
+      M.offlineSummary(live.sourceName, live.sourceCount, formatQuantity(live.sourceTotal)),
+      M.offlineSummary(live.targetName, live.targetCount, formatQuantity(live.targetTotal)),
+    ];
+  }
+
+  applyOffline(on) {
+    this.offline = on;
+    this.settings.setOfflineMode(on);
+  }
+
+  pendingLeft() {
+    return M.syncPendingLeft(this.snapshot.pending.length);
+  }
+
+  stampSync() {
+    const at = this.now();
+    this.lastSyncStamp = at;
+    return at;
+  }
+
+  saveSyncResult(lines) {
+    this.offlineStore.saveLastSync(this.lastSyncStamp || this.now(), lines);
+  }
+
+  // ------------------------------------------------------------ служебное
+
+  docFor(type) {
+    if (type === DocumentType.MOVE) return this.move;
+    return this.docs[type] || null;
+  }
+
+  requireStarted() {
+    if (!this.started) throw new ApiError('Сначала откройте документы на экране настроек');
+  }
+
+  recordScan(added) {
+    const seq = this.nextSeq;
+    this.nextSeq += 1;
+    this.entries.unshift({
+      seq,
+      code: added.productCode,
+      name: added.productName,
+      productHref: added.productHref,
+      quantity: added.quantity,
+      docType: added.docType,
+      uom: added.uom,
+      offline: this.offline,
+    });
+    if (this.entries.length > LIMITS.JOURNAL_LIMIT) this.entries.length = LIMITS.JOURNAL_LIMIT;
+    this.persistJournal();
+  }
+
+  dropEntry(seq) {
+    this.entries = this.entries.filter((entry) => entry.seq !== seq);
+    this.persistJournal();
+  }
+
+  markSent(type, href) {
+    let changed = false;
+    for (const entry of this.entries) {
+      if (entry.offline && entry.docType === type && entry.productHref === href) {
+        entry.offline = false;
+        changed = true;
+      }
+    }
+    if (changed) this.persistJournal();
+  }
+
+  markAllSent() {
+    if (!this.entries.some((entry) => entry.offline)) return;
+    for (const entry of this.entries) entry.offline = false;
+    this.persistJournal();
+  }
+
+  persistJournal() {
+    this.journal.save(this.entries, this.nextSeq);
+  }
+
+  fail(message) {
+    this.result = { kind: 'error', message, detail: '', error: true };
+    return this.result;
+  }
+
+  syncFail(message, detail = '') {
+    this.result = { kind: 'synced', message, detail, error: true };
+    return this.result;
+  }
+}
+
+// ------------------------------------------------------------------ функции
+
+function hasData(snapshot) {
+  return Boolean(snapshot && snapshot.moveId && snapshot.savedAt > 0);
+}
+
+function str(value, fallback) {
+  return typeof value === 'string' ? value : fallback || '';
+}
+
+function messageOf(error) {
+  if (error instanceof ApiError) return error.message || M.unknownError;
+  return M.unexpected((error && error.message) || String(error));
+}
+
+/**
+ * Строка результата. Перемещение — «[ИЗ] - (кол-во) - {В}» между складами, оприходование
+ * и списание — «[было] - (±кол-во) - {стало}» на складе документа.
+ */
+function resultLine(added) {
+  const u = (value) => withUom(value, added.uom);
+  if (added.docType === DocumentType.MOVE) {
+    return `[${u(added.sourceAfter)}] - (${u(added.quantity)}) - {${u(added.targetAfter)}}`;
+  }
+  const sign = added.docType === DocumentType.LOSS ? '-' : '+';
+  return `[${u(added.storeBefore)}] - (${sign}${u(added.quantity)}) - {${u(added.sourceAfter)}}`;
+}
+
+function formatDateTime(at) {
+  const date = new Date(at);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}.${date.getFullYear()} ${pad(date.getHours())}:${pad(
+    date.getMinutes(),
+  )}`;
+}
+
+module.exports = { Session, OfflineStore, Mutex, resultLine, hasData, messageOf };
