@@ -1,0 +1,24 @@
+{
+  "name": "msklad-portable",
+  "productName": "Msklad Scanner",
+  "version": "1.0.0",
+  "description": "Portable Windows-версия сканера МойСклад: локальный веб-сервер внутри одного EXE",
+  "private": true,
+  "license": "MIT",
+  "author": "alexyalt",
+  "main": "src/main/main.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "electron .",
+    "server": "node src/server/standalone.js",
+    "test": "node --test test/",
+    "dist": "electron-builder --win portable --config electron-builder.yml",
+    "dist:dir": "electron-builder --dir --config electron-builder.yml"
+  },
+  "devDependencies": {
+    "electron": "31.7.7",
+    "electron-builder": "24.13.3"
+  }
+}

@@ -1,0 +1,37 @@
+# Сборка portable Windows EXE. Один файл, без установщика, без записи в реестр.
+appId: ru.msklad.portable
+productName: Msklad Scanner
+copyright: MIT
+
+directories:
+  output: dist
+  buildResources: build
+
+# Внутрь EXE попадает только то, что нужно во время работы.
+files:
+  - src/**/*
+  - package.json
+  - "!**/*.map"
+  - "!**/node_modules/**/{test,__tests__,docs,example,examples}/**"
+
+asar: true
+compression: maximum
+
+win:
+  target:
+    - target: portable
+      arch:
+        - x64
+  icon: build/icon.ico
+  # Прав администратора не требуется, ярлыки и ассоциации не создаются.
+  requestExecutionLevel: user
+  artifactName: msklad-${version}-portable.exe
+
+portable:
+  artifactName: msklad-${version}-portable.exe
+  # Запуск без повышения прав: portable-лаунчер не ставит UAC-запрос.
+  requestExecutionLevel: user
+
+# Никакой публикации из конфига: релиз создаёт GitHub Actions через secrets.GITHUB_TOKEN.
+publish: null
+forceCodeSigning: false

@@ -1,0 +1,268 @@
+'use strict';
+
+/**
+ * Локальный снимок остатков и очередь неотправленных позиций — порт
+ * `OfflineSnapshot` из Android-версии.
+ *
+ * `items` — базовый остаток, каким он был на сервере в момент последней
+ * загрузки, плюс уже отправленные операции. `pending` — операции, которых на
+ * сервере ещё нет. Текущий («живой») остаток = `items` + вклад всех `pending`.
+ *
+ * Так сделано намеренно: офлайн-оприходование сразу увеличивает остаток для
+ * списания и перемещения, офлайн-списание его уменьшает, офлайн-перемещение
+ * перекладывает товар на целевой склад. Успешная отправка «запекает»
+ * изменение в базовый остаток (baked), снятие из очереди возвращает остаток
+ * к базовому.
+ *
+ * Все функции чистые: принимают снимок, возвращают новый. Это позволяет
+ * покрыть арифметику тестами без сети и без файлов.
+ */
+
+const { DocumentType, LIMITS, SYNC_ORDER, DOC } = require('./model');
+const { formatQuantity } = require('./format');
+
+const EPS = LIMITS.EPSILON;
+
+function emptySnapshot() {
+  return {
+    moveId: '',
+    moveName: '',
+    savedAt: 0,
+    sourceName: '',
+    targetName: '',
+    sourceCount: 0,
+    sourceTotal: 0,
+    targetCount: 0,
+    targetTotal: 0,
+    items: [],
+    pending: [],
+  };
+}
+
+/** Приводит загруженный из файла объект к полной форме: старые данные не должны ломать экран. */
+function normalizeSnapshot(raw) {
+  const base = emptySnapshot();
+  if (!raw || typeof raw !== 'object') return base;
+  const items = Array.isArray(raw.items)
+    ? raw.items
+        .filter((item) => item && typeof item.href === 'string' && item.href)
+        .map((item) => ({
+          href: item.href,
+          name: String(item.name || ''),
+          code: String(item.code || ''),
+          article: String(item.article || ''),
+          barcode: String(item.barcode || ''),
+          uom: String(item.uom || ''),
+          sourceQty: Number(item.sourceQty) || 0,
+          targetQty: Number(item.targetQty) || 0,
+        }))
+    : [];
+  const pending = Array.isArray(raw.pending)
+    ? raw.pending
+        .filter((line) => line && DOC[line.type] && typeof line.productHref === 'string')
+        .map((line) => ({
+          type: line.type,
+          productHref: line.productHref,
+          code: String(line.code || ''),
+          name: String(line.name || ''),
+          quantity: Number(line.quantity) || 0,
+          uom: String(line.uom || ''),
+        }))
+        .filter((line) => line.quantity > EPS)
+    : [];
+  const snapshot = {
+    ...base,
+    moveId: String(raw.moveId || ''),
+    moveName: String(raw.moveName || ''),
+    savedAt: Number(raw.savedAt) || 0,
+    sourceName: String(raw.sourceName || ''),
+    targetName: String(raw.targetName || ''),
+    items,
+    pending,
+  };
+  return recompute(snapshot);
+}
+
+/** Пересчёт сводок по складам: количество наименований и суммарное количество. */
+function recompute(snapshot) {
+  const items = snapshot.items || [];
+  return {
+    ...snapshot,
+    sourceCount: items.filter((item) => item.sourceQty > EPS).length,
+    sourceTotal: items.reduce((sum, item) => sum + item.sourceQty, 0),
+    targetCount: items.filter((item) => item.targetQty > EPS).length,
+    targetTotal: items.reduce((sum, item) => sum + item.targetQty, 0),
+  };
+}
+
+/** Вклад операции в остаток склада, с которого работаем («ИЗ»). */
+function sourceEffect(line) {
+  if (line.type === DocumentType.SUPPLY) return line.quantity;
+  return -line.quantity;
+}
+
+/** Вклад операции в остаток целевого склада («В»); влияет только перемещение. */
+function targetEffect(line) {
+  return line.type === DocumentType.MOVE ? line.quantity : 0;
+}
+
+function sourceDelta(snapshot, href) {
+  return (snapshot.pending || [])
+    .filter((line) => line.productHref === href)
+    .reduce((sum, line) => sum + sourceEffect(line), 0);
+}
+
+function targetDelta(snapshot, href) {
+  return (snapshot.pending || [])
+    .filter((line) => line.productHref === href)
+    .reduce((sum, line) => sum + targetEffect(line), 0);
+}
+
+function baseItem(snapshot, href) {
+  return (snapshot.items || []).find((item) => item.href === href) || null;
+}
+
+/** Живой остаток склада-источника: базовый + неотправленные операции. */
+function sourceQty(snapshot, href) {
+  const item = baseItem(snapshot, href);
+  return (item ? item.sourceQty : 0) + sourceDelta(snapshot, href);
+}
+
+/** Живой остаток целевого склада. */
+function targetQty(snapshot, href) {
+  const item = baseItem(snapshot, href);
+  return (item ? item.targetQty : 0) + targetDelta(snapshot, href);
+}
+
+/** Доступно к списанию/перемещению в офлайне с учётом всей очереди. */
+function available(snapshot, href) {
+  return sourceQty(snapshot, href);
+}
+
+/** Снимок с «живыми» остатками — для сводок, пока очередь не отправлена. */
+function effective(snapshot) {
+  if (!snapshot.pending || snapshot.pending.length === 0) return snapshot;
+  return recompute({
+    ...snapshot,
+    items: (snapshot.items || []).map((item) => ({
+      ...item,
+      sourceQty: item.sourceQty + sourceDelta(snapshot, item.href),
+      targetQty: item.targetQty + targetDelta(snapshot, item.href),
+    })),
+  });
+}
+
+/** Сколько позиции уже стоит в очереди по документу данного типа. */
+function pendingQuantity(snapshot, type, href) {
+  return (snapshot.pending || [])
+    .filter((line) => line.type === type && line.productHref === href)
+    .reduce((sum, line) => sum + line.quantity, 0);
+}
+
+/** Добавляет операцию в очередь, суммируя с такой же (тип + товар). */
+function withPending(snapshot, line) {
+  const pending = (snapshot.pending || []).slice();
+  const index = pending.findIndex(
+    (existing) => existing.type === line.type && existing.productHref === line.productHref,
+  );
+  if (index >= 0) {
+    pending[index] = { ...pending[index], quantity: pending[index].quantity + line.quantity };
+  } else {
+    pending.push({ ...line });
+  }
+  return { ...snapshot, pending };
+}
+
+function withoutPending(snapshot, type, href) {
+  return {
+    ...snapshot,
+    pending: (snapshot.pending || []).filter(
+      (line) => !(line.type === type && line.productHref === href),
+    ),
+  };
+}
+
+/** Снимает из очереди указанное количество, не больше, чем там есть. */
+function withoutPendingType(snapshot, type, href, quantity) {
+  const pending = (snapshot.pending || []).slice();
+  const index = pending.findIndex((line) => line.type === type && line.productHref === href);
+  if (index < 0) return snapshot;
+  const left = pending[index].quantity - quantity;
+  if (left > EPS) pending[index] = { ...pending[index], quantity: left };
+  else pending.splice(index, 1);
+  return { ...snapshot, pending };
+}
+
+/**
+ * Переносит операцию из очереди в базовый остаток: сервер её уже принял,
+ * поэтому она больше не должна учитываться как неотправленная.
+ */
+function baked(snapshot, line) {
+  const items = (snapshot.items || []).map((item) =>
+    item.href !== line.productHref
+      ? item
+      : {
+          ...item,
+          sourceQty: item.sourceQty + sourceEffect(line),
+          targetQty: item.targetQty + targetEffect(line),
+        },
+  );
+  return withoutPendingType(recompute({ ...snapshot, items }), line.type, line.productHref, line.quantity);
+}
+
+/** Поиск товара в локальной копии: сначала штрихкод, затем код, затем артикул. */
+function findItem(snapshot, code) {
+  const key = String(code == null ? '' : code).trim();
+  if (!key) return null;
+  const items = snapshot.items || [];
+  return (
+    items.find((item) => item.barcode && item.barcode === key) ||
+    items.find((item) => item.code && item.code === key) ||
+    items.find((item) => item.article && item.article === key) ||
+    null
+  );
+}
+
+/** Строки текстовой выгрузки очереди: `X;код;кол-во;;`. */
+function exportRows(pending) {
+  const order = [DocumentType.SUPPLY, DocumentType.LOSS, DocumentType.MOVE];
+  return (pending || [])
+    .slice()
+    .sort((a, b) => {
+      const ia = order.indexOf(a.type);
+      const ib = order.indexOf(b.type);
+      const ra = ia < 0 ? order.length : ia;
+      const rb = ib < 0 ? order.length : ib;
+      if (ra !== rb) return ra - rb;
+      return String(a.code).localeCompare(String(b.code), 'ru');
+    })
+    .map((line) => `${DOC[line.type].letter};${line.code};${formatQuantity(line.quantity)};;`);
+}
+
+/** Текст выгрузки: одна строка на позицию, поля через `;`. */
+function exportText(pending) {
+  return exportRows(pending).join('\n');
+}
+
+module.exports = {
+  emptySnapshot,
+  normalizeSnapshot,
+  recompute,
+  sourceEffect,
+  targetEffect,
+  sourceDelta,
+  targetDelta,
+  sourceQty,
+  targetQty,
+  available,
+  effective,
+  pendingQuantity,
+  withPending,
+  withoutPending,
+  withoutPendingType,
+  baked,
+  findItem,
+  exportRows,
+  exportText,
+  SYNC_ORDER,
+};
