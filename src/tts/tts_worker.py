@@ -120,12 +120,47 @@ def main(argv):
         speak(args.once)
         return 0
 
-    for line in sys.stdin:
+    # stdin читается отдельным потоком: пока звучит фраза, новые строки копятся в очереди,
+    # а озвучивается только самая свежая — при быстром сканировании подсказка не отстаёт.
+    import queue
+    import threading
+
+    lines = queue.Queue()
+
+    def reader():
+        for raw in sys.stdin:
+            lines.put(raw)
+        lines.put(None)
+
+    threading.Thread(target=reader, daemon=True).start()
+
+    while True:
+        line = lines.get()
+        if line is None:
+            break
+        while True:
+            try:
+                newer = lines.get_nowait()
+            except queue.Empty:
+                break
+            if newer is None:
+                lines.put(None)
+                break
+            if newer.strip():
+                line = newer
         text = line.strip()
         if not text:
             continue
         if text.lower() == "quit":
             break
+        if text.lower() == "__warmup__":
+            # прогрев: модель уже загружена, синтезируем тихо, чтобы первая подсказка была быстрой
+            try:
+                model.apply_tts(text="готово", speaker=args.speaker, sample_rate=SAMPLE_RATE)
+                print("прогрев завершён", flush=True)
+            except Exception as error:  # noqa: BLE001
+                print(f"прогрев: {error}", file=sys.stderr, flush=True)
+            continue
         if text.lower() == "run":
             for demo in (
                 "Программа запущена.",

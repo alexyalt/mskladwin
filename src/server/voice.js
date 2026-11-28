@@ -80,6 +80,19 @@ class Voice {
   }
 
   /** Запускает воркер, если он ещё не запущен. Возвращает процесс или `null`. */
+  /** Запускает воркер заранее и просит его «прогреться» (без звука). */
+  warmup(config = {}) {
+    const child = this._ensure(config);
+    if (!child) return false;
+    try {
+      child.stdin.write('__warmup__\n');
+      return true;
+    } catch (error) {
+      this._disable(`не удалось передать текст: ${error.message}`);
+      return false;
+    }
+  }
+
   _ensure(config) {
     if (this.child && this.child.exitCode === null && !this.child.killed) return this.child;
     if (this.disabled) return null;
@@ -115,6 +128,10 @@ class Voice {
     child.on('error', (error) => {
       this._disable(`python ${python}: ${error.message}`);
     });
+    if (child.stdin && typeof child.stdin.on === 'function') {
+      // EPIPE после падения воркера не должен ронять приложение.
+      child.stdin.on('error', (error) => this.log(`stdin: ${error.message}`));
+    }
     if (child.stdout) {
       child.stdout.on('data', (chunk) => {
         const line = String(chunk).trim();
@@ -134,7 +151,11 @@ class Voice {
     }
     child.on('exit', (code) => {
       if (this.child === child) this.child = null;
-      if (code !== 0 && code !== null) this.log(`воркер завершился с кодом ${code}`);
+      if (code !== 0 && code !== null) {
+        const tail = this.stderrTail.length ? `: ${this.stderrTail[this.stderrTail.length - 1]}` : '';
+        this.lastError = `воркер завершился с кодом ${code}${tail}`;
+        this.log(this.lastError);
+      }
     });
     // Старый воркер мог остаться после смены настроек — второй процесс не нужен.
     this.child = child;

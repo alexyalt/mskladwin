@@ -21,6 +21,7 @@ const offline = require('./offline');
 const { JsonFile } = require('./store');
 const { Journal } = require('./journal');
 const { formatQuantity, withUom, parseQuantity, formatTime } = require('./format');
+const { BuhBook } = require('./buh');
 
 const EPS = LIMITS.EPSILON;
 
@@ -130,6 +131,11 @@ class Session {
     this.clientFactory = deps.clientFactory || ((s) => createClient({ login: s.login, password: s.password }));
     this.now = deps.now || (() => Date.now());
     this.mutex = new Mutex();
+    // Сверка с бухучётом: имя файла из настроек → абсолютный путь (решает bootstrap).
+    this.resolveBuhPath = deps.resolveBuhPath || ((name) => name);
+    this.buhBook = null;
+    // Подписчики на успешные сканы (голосовые подсказки и т.п.). Сессия о них ничего не знает.
+    this.scanListeners = [];
 
     this.started = false;
     this.move = null;
@@ -173,7 +179,55 @@ class Session {
         failed: this.failedKeys.has(keyOf(entry.docType, entry.productHref)) && entry.offline,
       })),
       result: this.result,
+      buh: this.buhStatus(settings),
     };
+  }
+
+  // ------------------------------------------------------------ сверка с БУ
+
+  /** Подписка на успешный скан: `fn(result)`. Ошибка подписчика не ломает сканирование. */
+  onScan(fn) {
+    if (typeof fn === 'function') this.scanListeners.push(fn);
+  }
+
+  /** Таблица сверки, если она включена в настройках и задано имя файла; иначе null. */
+  buh(settings = this.settings.load()) {
+    if (!settings.buhEnabled || !String(settings.buhFile || '').trim()) return null;
+    const file = this.resolveBuhPath(String(settings.buhFile).trim());
+    if (!this.buhBook || this.buhBook.filePath !== file) this.buhBook = new BuhBook(file);
+    return this.buhBook;
+  }
+
+  buhStatus(settings) {
+    const book = this.buh(settings);
+    if (!book) return { enabled: false };
+    return { enabled: true, ...book.status() };
+  }
+
+  /** Учитывает скан в таблице БУ (только офлайн). Ошибки сверки не мешают сканированию. */
+  buhRecord(item, quantity, type) {
+    const book = this.buh();
+    if (!book) return null;
+    const doc = this.docFor(type);
+    const store = (doc && doc.store && doc.store.name) || this.snapshot.sourceName || '';
+    try {
+      return book.record(item.buhCode || item.article, quantity, store);
+    } catch (error) {
+      console.error('[buh]', error.message);
+      return null;
+    }
+  }
+
+  /** Снятие офлайн-скана с очереди возвращает количество в таблицу БУ (склады не трогаем). */
+  buhUndo(entry) {
+    if (!entry.buhCode) return;
+    const book = this.buh();
+    if (!book) return;
+    try {
+      book.record(entry.buhCode, -entry.quantity, '');
+    } catch (error) {
+      console.error('[buh]', error.message);
+    }
   }
 
   docView(type) {
@@ -334,7 +388,11 @@ class Session {
     else sourceAfter = sourceBefore - quantity;
     if (type === DocumentType.MOVE) targetAfter = targetBefore + quantity;
 
+    const buh = this.buhRecord(item, quantity, type);
+
     return this.onAdded({
+      buh,
+      buhCode: buh ? item.buhCode || '' : '',
       docType: type,
       productName: item.name,
       productCode: item.code,
@@ -356,9 +414,21 @@ class Session {
       code: added.productCode,
       codeLine: `код: ${added.productCode}`,
       line: resultLine(added),
+      // «БУХ {buh_left}» — выводится после строки результата, только если код найден в CSV.
+      buhLine: added.buh ? `БУХ ${formatQuantity(added.buh.left)}` : '',
+      buhLeft: added.buh ? added.buh.left : null,
+      // Остаток на исходном складе после операции — для голосовой подсказки.
+      stockLeft: Number.isFinite(added.sourceAfter) ? added.sourceAfter : null,
       offline: this.offline,
       error: false,
     };
+    for (const listener of this.scanListeners) {
+      try {
+        listener(this.result);
+      } catch (error) {
+        console.error('[scan-listener]', error.message);
+      }
+    }
     return this.result;
   }
 
@@ -387,6 +457,7 @@ class Session {
           this.failedKeys.delete(keyOf(entry.docType, entry.productHref));
         }
         this.dropEntry(entry.seq);
+        this.buhUndo(entry);
         return this.removed(entry);
       }
       if (this.offline) return this.syncFail(M.removeOfflineAlreadySent);
@@ -640,6 +711,7 @@ class Session {
       docType: added.docType,
       uom: added.uom,
       offline: this.offline,
+      buhCode: added.buhCode || '',
     });
     if (this.entries.length > LIMITS.JOURNAL_LIMIT) this.entries.length = LIMITS.JOURNAL_LIMIT;
     this.persistJournal();
