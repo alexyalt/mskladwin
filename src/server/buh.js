@@ -142,10 +142,49 @@ function formatCsv(state) {
 }
 
 /** Запись через временный файл: обрыв питания не оставит половину таблицы. */
-function writeAtomic(filePath, text) {
+function writeAtomic(filePath, data) {
   const tmp = `${filePath}.tmp`;
-  fs.writeFileSync(tmp, text, 'utf8');
+  fs.writeFileSync(tmp, data);
   fs.renameSync(tmp, filePath);
+}
+
+/**
+ * Таблицы из 1С часто сохраняются в Windows-1251. Читаем как UTF-8, а если байты им не
+ * являются — как cp1251; записываем обратно в той же кодировке, чтобы файл открывался
+ * у бухгалтерии так же, как до сверки.
+ */
+let cp1251Reverse = null;
+function cp1251Map() {
+  if (cp1251Reverse) return cp1251Reverse;
+  const decoder = new TextDecoder('windows-1251');
+  cp1251Reverse = new Map();
+  for (let byte = 0x80; byte <= 0xff; byte += 1) {
+    const char = decoder.decode(Uint8Array.of(byte));
+    if (!cp1251Reverse.has(char)) cp1251Reverse.set(char, byte);
+  }
+  return cp1251Reverse;
+}
+
+function decodeBuffer(data) {
+  if (typeof data === 'string') return { text: data, encoding: 'utf8' };
+  const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data || []);
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true }).decode(buffer), encoding: 'utf8' };
+  } catch {
+    return { text: new TextDecoder('windows-1251').decode(buffer), encoding: 'cp1251' };
+  }
+}
+
+function encodeText(text, encoding) {
+  if (encoding !== 'cp1251') return Buffer.from(text, 'utf8');
+  const map = cp1251Map();
+  const bytes = [];
+  for (const char of text) {
+    const code = char.codePointAt(0);
+    if (code < 0x80) bytes.push(code);
+    else bytes.push(map.has(char) ? map.get(char) : 0x3f);
+  }
+  return Buffer.from(bytes);
 }
 
 /**
@@ -163,7 +202,7 @@ class BuhBook {
    */
   constructor(filePath, deps = {}) {
     this.filePath = filePath || '';
-    this._readFile = deps.readFile || ((file) => fs.readFileSync(file, 'utf8'));
+    this._readFile = deps.readFile || ((file) => fs.readFileSync(file));
     this._writeFile = deps.writeFile || writeAtomic;
     this._stat = deps.stat || ((file) => fs.statSync(file));
     this.state = this._empty();
@@ -180,6 +219,7 @@ class BuhBook {
       mtimeMs: -1,
       exists: false,
       error: '',
+      encoding: 'utf8',
     };
   }
 
@@ -200,6 +240,7 @@ class BuhBook {
       mtimeMs: this.state.mtimeMs,
       exists: true,
       error: '',
+      encoding: parsed.encoding || 'utf8',
     };
   }
 
@@ -220,8 +261,8 @@ class BuhBook {
     if (!force && this.state.exists && mtimeMs === this.state.mtimeMs) return this.state;
 
     try {
-      const text = this._readFile(this.filePath);
-      const parsed = parseCsv(text);
+      const decoded = decodeBuffer(this._readFile(this.filePath));
+      const parsed = { ...parseCsv(decoded.text), encoding: decoded.encoding };
       this.state = this._apply(parsed);
       this.state.mtimeMs = mtimeMs;
       return this.state;
@@ -279,7 +320,7 @@ class BuhBook {
   save() {
     if (!this.filePath) return false;
     try {
-      this._writeFile(this.filePath, formatCsv(this.state));
+      this._writeFile(this.filePath, encodeText(formatCsv(this.state), this.state.encoding));
     } catch (error) {
       this.state.error = `не удалось записать: ${error.message}`;
       console.error(`[buh] ${this.state.error}`);
@@ -303,5 +344,7 @@ module.exports = {
   resolveBuhPath,
   parseCsv,
   formatCsv,
+  decodeBuffer,
+  encodeText,
   BuhBook,
 };
