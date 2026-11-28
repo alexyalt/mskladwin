@@ -46,6 +46,11 @@ Portable Windows-клиент МойСклада (порт Android-прилож�
   текста), `src/tts/tts_worker.py` (Silero TTS, stdin-протокол). Голос звучит после сигнала
   успешного скана.
 - Версия 1.1.1, документация обновлена, 54 теста, CI не менялся.
+- Релиз: тег `v1.1.1` на коммите `058220c` (main). Сборка main —
+  [run 46200285936](https://github.com/alexyalt/mskladwin/actions/runs/46200285936) (success); сборка по тегу —
+  [run 46200550658](https://github.com/alexyalt/mskladwin/actions/runs/46200550658) (success). Release:
+  [v1.1.1](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.1), ассеты `msklad-1.1.1-portable.exe` (68 МБ) и
+  `SHA256SUMS.txt`. Прошлые релизы `v1.0.0` / `v1.0.1` не тронуты.
 
 ## Открытые задачи на следующую итерацию
 
