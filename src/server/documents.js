@@ -1,0 +1,671 @@
+'use strict';
+
+/**
+ * Вся работа с МойСклад: поиск документа, добавление и удаление позиций,
+ * остатки, локальный снимок для офлайна, выгрузка очереди.
+ *
+ * Порт `DocumentRepository` из Android-версии. Грáбли API, которые здесь
+ * закодированы (набиты на реальном сервере):
+ *
+ * - фильтр `id` принимает только UUID: полный href даёт 400 (код 1014),
+ *   несколько значений разделяются `;`, а не `,`;
+ * - `report/stock/all` фильтруется по `store=<полный href склада>`, а строка
+ *   отчёта описывает товар напрямую — href лежит в `meta.href`, полей
+ *   `assortment` в ответе нет;
+ * - товар без движения на складе в отчёт не попадает, а отрицательный остаток
+ *   (пересорт) сервер отдаёт — поэтому фильтр `qty > 0` обязателен в коде;
+ * - `expand` поддерживается не везде: на 400 запрос повторяется без раскрытия,
+ *   имя склада дочитывается `entity/store/{id}`;
+ * - `uom` у товара — meta-ссылка без имени, имя берётся из `entity/uom`.
+ */
+
+const {
+  DocumentType,
+  DOC,
+  LIMITS,
+  DEFAULT_UOM,
+  SEARCH_FIELDS,
+  BARCODE_FIELDS,
+  UUID_RE,
+  SYNC_ORDER,
+  M,
+} = require('./model');
+const { ApiError } = require('./moysklad');
+const { formatQuantity } = require('./format');
+
+const EPS = LIMITS.EPSILON;
+
+// ---------------------------------------------------------------- хелперы JSON
+
+function objOf(json, name) {
+  const value = json ? json[name] : null;
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+
+function strOf(json, name) {
+  const value = json ? json[name] : null;
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number') return String(value);
+  return null;
+}
+
+function rowsOf(json) {
+  const rows = json && json.rows;
+  if (!Array.isArray(rows)) return [];
+  return rows.filter((row) => row && typeof row === 'object');
+}
+
+/** Ссылка на объект без query-хвоста (`?expand=…`). */
+function hrefOf(json) {
+  const meta = objOf(json, 'meta');
+  const href = meta ? strOf(meta, 'href') : null;
+  return href ? href.split('?')[0] : null;
+}
+
+function metaTypeOf(json) {
+  const meta = objOf(json, 'meta');
+  return meta ? strOf(meta, 'type') : null;
+}
+
+/** UUID из полной ссылки: только он допустим в фильтре `id=`. */
+function uuidOf(href) {
+  const clean = String(href || '').split('?')[0];
+  const parts = clean.split('/');
+  return parts[parts.length - 1] || clean;
+}
+
+/** Остаток из строки отчёта: обычно число `stock`, иногда объект с `value`. */
+function stockValue(row) {
+  const raw = row && (row.stock !== undefined ? row.stock : row.quantity);
+  if (typeof raw === 'number') return raw;
+  if (raw && typeof raw === 'object') {
+    const nested = raw.value;
+    return typeof nested === 'number' ? nested : 0;
+  }
+  return 0;
+}
+
+/** Сколько товара уже стоит в документе (по всем строкам с этим товаром). */
+function quantityInDocument(docJson, productHref) {
+  return rowsOf(objOf(docJson, 'positions'))
+    .filter((position) => hrefOf(objOf(position, 'assortment')) === productHref)
+    .reduce((sum, position) => sum + (typeof position.quantity === 'number' ? position.quantity : 0), 0);
+}
+
+/**
+ * Новый массив позиций документа с добавленным количеством товара.
+ * Дубли одной и той же позиции сворачиваются в первую строку, иначе товар
+ * попадает в документ несколько раз.
+ */
+function mergePosition(docJson, product, productHref, quantity) {
+  const existing = rowsOf(objOf(docJson, 'positions'));
+  const result = [];
+  let firstIndex = -1;
+  for (const position of existing) {
+    const copy = JSON.parse(JSON.stringify(position));
+    if (hrefOf(objOf(copy, 'assortment')) !== productHref) {
+      result.push(copy);
+      continue;
+    }
+    const current = typeof copy.quantity === 'number' ? copy.quantity : 0;
+    if (firstIndex < 0) {
+      copy.quantity = current + quantity;
+      firstIndex = result.length;
+      result.push(copy);
+    } else {
+      const first = result[firstIndex];
+      first.quantity = (typeof first.quantity === 'number' ? first.quantity : 0) + current;
+    }
+  }
+  if (firstIndex < 0) {
+    result.push({
+      assortment: { meta: objOf(product, 'meta') },
+      quantity,
+    });
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------- репозиторий
+
+class DocumentRepository {
+  constructor(client) {
+    this.api = client;
+    /** Справочник единиц измерения грузим один раз за сессию. */
+    this.uomCache = null;
+  }
+
+  // -------- документы
+
+  /**
+   * Документ по номеру или UUID. По номеру сервер отдаёт список, а строка
+   * списка может не содержать раскрытых складов — дочитываем документ целиком.
+   */
+  async findDocument(type, numberOrId) {
+    const input = String(numberOrId == null ? '' : numberOrId).trim();
+    if (!input) throw new ApiError(this.emptyMessage(type));
+    let doc;
+    if (UUID_RE.test(input)) {
+      doc = await this.requestDocument(type, input.toLowerCase());
+    } else {
+      const list = await this.requestList(type, `name=${input}`);
+      const found = rowsOf(list)[0];
+      if (!found) throw new ApiError(this.notFound(type));
+      doc = await this.requestDocument(type, strOf(found, 'id') || '');
+    }
+    return this.toDocInfo(type, doc);
+  }
+
+  /**
+   * У `move` склады раскрываются через expand, у `enter` и `loss` expand может
+   * не поддерживаться. На 400 повторяем запрос без раскрытия — имя склада
+   * тогда дочитываем отдельно.
+   */
+  async requestDocument(type, id) {
+    const apiName = DOC[type].apiName;
+    try {
+      return await this.api.document(apiName, id, this.expand(type));
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      if (error.status === 404) throw new ApiError(this.notFound(type), { status: 404 });
+      if (error.status === 400) return this.api.document(apiName, id, undefined);
+      throw error;
+    }
+  }
+
+  async requestList(type, filter) {
+    const apiName = DOC[type].apiName;
+    try {
+      return await this.api.documents(apiName, filter, this.expand(type));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 400) {
+        return this.api.documents(apiName, filter, undefined);
+      }
+      throw error;
+    }
+  }
+
+  expand(type) {
+    return DOC[type].hasTarget ? 'sourceStore,targetStore' : 'store';
+  }
+
+  async toDocInfo(type, doc) {
+    const id = strOf(doc, 'id');
+    if (!id) throw new ApiError(this.notFound(type));
+    const name = strOf(doc, 'name') || '';
+    const store = await this.storeRef(doc, 'sourceStore', type, true);
+    if (!DOC[type].hasTarget) {
+      const single = await this.storeRef(doc, 'store', type, true);
+      return { type, id, name, store: single, target: null };
+    }
+    const target = await this.storeRef(doc, 'targetStore', type, false);
+    return { type, id, name, store, target };
+  }
+
+  /** Склад документа: имя из раскрытого объекта, иначе отдельным запросом. */
+  async storeRef(doc, field, type, required) {
+    const source = objOf(doc, field);
+    const href = source ? hrefOf(source) : null;
+    if (!href) {
+      // у enter/loss склад лежит в поле `store`
+      const fallback = field === 'sourceStore' ? objOf(doc, 'store') : null;
+      const fallbackHref = fallback ? hrefOf(fallback) : null;
+      if (!fallbackHref) {
+        if (!required) return null;
+        throw new ApiError(
+          `В документе «${DOC[type].title}» не указан склад (${field})`,
+        );
+      }
+      const name = strOf(fallback, 'name') || (await this.storeName(fallbackHref));
+      return { href: fallbackHref, name };
+    }
+    const name = (strOf(source, 'name') || '').trim() || (await this.storeName(href));
+    return { href, name };
+  }
+
+  /** Склад без раскрытого имени дочитываем отдельным запросом. */
+  async storeName(href) {
+    try {
+      const store = await this.api.store(uuidOf(href));
+      return strOf(store, 'name') || '';
+    } catch {
+      return '';
+    }
+  }
+
+  // -------- позиции документа
+
+  async addItem(doc, code, quantity) {
+    const product = await this.findProduct(String(code == null ? '' : code).trim());
+    return this.addToDocument(doc, product, quantity);
+  }
+
+  /**
+   * Добавление по ссылке из локальной копии: фильтр `id=` принимает только
+   * UUID, полный href даёт 400 (код 1014).
+   */
+  async addItemByHref(doc, productHref, quantity) {
+    const rows = rowsOf(await this.api.assortment(`id=${uuidOf(productHref)}`, 1));
+    const product = rows[0];
+    if (!product) throw new ApiError('Товар не найден на сервере МойСклад');
+    return this.addToDocument(doc, product, quantity);
+  }
+
+  async addToDocument(doc, product, quantity) {
+    const metaType = metaTypeOf(product);
+    if (metaType !== 'product' && metaType !== 'variant') {
+      throw new ApiError(M.notAProduct(strOf(product, 'name') || ''));
+    }
+    const productHref = hrefOf(product);
+    if (!productHref) throw new ApiError('У товара нет ссылки meta');
+    const uom = await this.uomName(objOf(product, 'uom'));
+
+    const docJson = await this.api.document(DOC[doc.type].apiName, doc.id, 'positions');
+    const applied = docJson.applicable === true;
+    // В проведённом документе позиции уже учтены в остатках, в непроведённом — нет.
+    const notYetInStock = applied ? 0 : quantityInDocument(docJson, productHref);
+
+    const storeStock = await this.stockOf(metaType, productHref, doc.store.href);
+    let storeBefore;
+    if (doc.type === DocumentType.SUPPLY) storeBefore = storeStock + notYetInStock;
+    else storeBefore = storeStock - notYetInStock;
+
+    let sourceAfter;
+    let targetAfter;
+    if (doc.type === DocumentType.MOVE) {
+      if (quantity > storeBefore + EPS) throw new ApiError(M.insufficient(formatQuantity(Math.max(storeBefore, 0))));
+      if (!doc.target) throw new ApiError('В перемещении не указан целевой склад');
+      const targetStock = (await this.stockOf(metaType, productHref, doc.target.href)) + notYetInStock;
+      sourceAfter = storeBefore - quantity;
+      targetAfter = targetStock + quantity;
+    } else if (doc.type === DocumentType.LOSS) {
+      if (quantity > storeBefore + EPS) throw new ApiError(M.insufficient(formatQuantity(Math.max(storeBefore, 0))));
+      sourceAfter = storeBefore - quantity;
+      targetAfter = 0;
+    } else {
+      sourceAfter = storeBefore + quantity;
+      targetAfter = 0;
+    }
+
+    const positions = mergePosition(docJson, product, productHref, quantity);
+    await this.api.updateDocument(DOC[doc.type].apiName, doc.id, { positions });
+
+    return {
+      docType: doc.type,
+      productName: strOf(product, 'name') || '',
+      productCode: strOf(product, 'code') || '',
+      productHref,
+      quantity,
+      uom,
+      sourceAfter,
+      targetAfter,
+      storeBefore,
+    };
+  }
+
+  /**
+   * Снимает из документа указанное количество товара. Один товар может стоять
+   * несколькими строками: вычитаем по порядку, пока не израсходуем количество.
+   */
+  async removeQuantity(doc, productHref, productName, quantity) {
+    const document = await this.api.document(DOC[doc.type].apiName, doc.id, 'positions');
+    const positions = [];
+    let found = false;
+    let left = quantity;
+    for (const position of rowsOf(objOf(document, 'positions'))) {
+      const copy = JSON.parse(JSON.stringify(position));
+      if (left > EPS && hrefOf(objOf(copy, 'assortment')) === productHref) {
+        found = true;
+        const current = typeof copy.quantity === 'number' ? copy.quantity : 0;
+        const rest = current - left;
+        left -= current;
+        if (rest > EPS) copy.quantity = rest;
+        else continue;
+      }
+      positions.push(copy);
+    }
+    if (!found) throw new ApiError(`Позиции «${productName}» уже нет в документе`);
+    await this.api.updateDocument(DOC[doc.type].apiName, doc.id, { positions });
+  }
+
+  async lookupProduct(code) {
+    const product = await this.findProduct(String(code == null ? '' : code).trim());
+    return {
+      name: strOf(product, 'name') || '',
+      code: strOf(product, 'code') || '',
+      uom: await this.uomName(objOf(product, 'uom')),
+    };
+  }
+
+  /**
+   * Только точные фильтры: параметр `search` отдаёт частичные совпадения и
+   * приводит к добавлению чужого товара.
+   */
+  async findProduct(code) {
+    for (const field of SEARCH_FIELDS) {
+      let rows;
+      try {
+        rows = rowsOf(await this.api.assortment(`${field}=${code}`, 1));
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 400) continue;
+        throw error;
+      }
+      if (rows.length > 0) return rows[0];
+    }
+    throw new ApiError(M.productNotFound(code));
+  }
+
+  // -------- остатки
+
+  /** Остаток товара на складе (с учётом модификаций — через groupBy). */
+  async stockOf(metaType, productHref, storeHref) {
+    const key = metaType === 'variant' ? 'variant' : 'product';
+    const report = await this.api.stock({
+      filter: `${key}=${productHref};store=${storeHref}`,
+      groupBy: metaType === 'variant' ? 'variant' : undefined,
+      limit: 100,
+    });
+    return rowsOf(report).reduce((sum, row) => sum + (typeof row.stock === 'number' ? row.stock : 0), 0);
+  }
+
+  /**
+   * Остатки по одному складу, странично, с суммированием по товару.
+   *
+   * В результат попадают ТОЛЬКО строки с положительным остатком: нулевые и
+   * отрицательные (пересорт) в офлайн-снимок не копируются. Полную
+   * номенклатуру не догружаем ни при каких условиях — в рабочей базе тысячи
+   * товаров и много складов.
+   */
+  async stockRows(storeHref) {
+    const result = new Map();
+    let offset = 0;
+    for (;;) {
+      const report = await this.api.stock({
+        filter: `store=${storeHref}`,
+        offset,
+        limit: LIMITS.PAGE_LIMIT,
+      });
+      const rows = rowsOf(report);
+      for (const row of rows) {
+        // Строка отчёта описывает товар напрямую: href в meta.href, полей
+        // assortment в ответе нет. Пока читали только assortment, все строки
+        // пропускались и остатки приходили нулевыми.
+        const href = hrefOf(objOf(row, 'assortment')) || hrefOf(row);
+        if (!href) continue;
+        const previous = result.get(href);
+        result.set(href, {
+          name: strOf(row, 'name') || (previous ? previous.name : ''),
+          code: strOf(row, 'code') || (previous ? previous.code : ''),
+          article: strOf(row, 'article') || (previous ? previous.article : ''),
+          uom: (await this.uomName(objOf(row, 'uom'))) || (previous ? previous.uom : ''),
+          qty: (previous ? previous.qty : 0) + stockValue(row),
+        });
+      }
+      if (rows.length < LIMITS.PAGE_LIMIT) break;
+      offset += LIMITS.PAGE_LIMIT;
+      if (offset >= LIMITS.MAX_PAGES * LIMITS.PAGE_LIMIT) break;
+    }
+    const positive = new Map();
+    for (const [href, row] of result) {
+      if (row.qty > EPS) positive.set(href, row);
+    }
+    return positive;
+  }
+
+  /** Позиции документа как карта href → количество. */
+  async documentPositions(type, id) {
+    let doc;
+    try {
+      doc = await this.api.document(DOC[type].apiName, id, 'positions.assortment');
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 400) {
+        doc = await this.api.document(DOC[type].apiName, id, 'positions');
+      } else {
+        throw error;
+      }
+    }
+    const result = new Map();
+    for (const position of rowsOf(objOf(doc, 'positions'))) {
+      const href = hrefOf(objOf(position, 'assortment'));
+      if (!href) continue;
+      const qty = typeof position.quantity === 'number' ? position.quantity : 0;
+      result.set(href, (result.get(href) || 0) + qty);
+    }
+    return result;
+  }
+
+  /** Название, код, артикул, штрихкод и единица измерения по ссылкам на товары. */
+  async assortmentInfo(hrefs) {
+    if (hrefs.length === 0) return new Map();
+    const info = new Map();
+    for (let i = 0; i < hrefs.length; i += LIMITS.ID_BATCH) {
+      const chunk = hrefs.slice(i, i + LIMITS.ID_BATCH);
+      // Только UUID, условия разделяются «;» (через «,» и с полным href API отвечает 400).
+      const filter = chunk.map((href) => `id=${uuidOf(href)}`).join(';');
+      let rows;
+      try {
+        rows = rowsOf(await this.api.assortment(filter, LIMITS.ID_BATCH));
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 400) continue;
+        throw error;
+      }
+      for (const row of rows) {
+        const href = hrefOf(row);
+        if (!href) continue;
+        info.set(href, {
+          name: strOf(row, 'name') || '',
+          code: strOf(row, 'code') || '',
+          article: strOf(row, 'article') || '',
+          barcode: barcodeOf(row),
+          uom: await this.uomName(objOf(row, 'uom')),
+        });
+      }
+    }
+    return info;
+  }
+
+  // -------- офлайн-снимок
+
+  /**
+   * Собирает локальную копию остатков для работы без сети.
+   * Остатки берём только по двум складам перемещения — источнику и цели.
+   */
+  async loadSnapshot(move, supply, loss) {
+    const target = move.target;
+    if (!target) throw new ApiError('В перемещении не указан целевой склад');
+
+    const sourceRows = await this.stockRows(move.store.href);
+    const targetRows = await this.stockRows(target.href);
+
+    // Позиции документов корректировки тоже держим в индексе: товар может быть
+    // в документе, но уже отсутствовать в остатках склада.
+    const docRows = new Map();
+    for (const doc of [supply, loss].filter(Boolean)) {
+      let positions;
+      try {
+        positions = await this.documentPositions(doc.type, doc.id);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) positions = new Map();
+        else throw error;
+      }
+      for (const [href, qty] of positions) docRows.set(href, (docRows.get(href) || 0) + qty);
+    }
+
+    const hrefs = new Set([...sourceRows.keys(), ...targetRows.keys(), ...docRows.keys()]);
+    const info = await this.assortmentInfo([...hrefs]);
+
+    const items = [];
+    for (const href of hrefs) {
+      const source = sourceRows.get(href);
+      const targetRow = targetRows.get(href);
+      // В снимок идёт товар с положительным остатком хотя бы на одном из двух
+      // складов либо позиция документа корректировки.
+      const hasDoc = docRows.has(href);
+      if (!hasDoc && (source ? source.qty : 0) <= EPS && (targetRow ? targetRow.qty : 0) <= EPS) {
+        continue;
+      }
+      const known = info.get(href);
+      items.push({
+        href,
+        name: firstNonBlank(known && known.name, source && source.name, targetRow && targetRow.name),
+        code: firstNonBlank(known && known.code, source && source.code, targetRow && targetRow.code),
+        article: firstNonBlank(known && known.article, source && source.article, targetRow && targetRow.article),
+        barcode: (known && known.barcode) || '',
+        uom: firstNonBlank(known && known.uom, source && source.uom, targetRow && targetRow.uom),
+        sourceQty: source ? source.qty : 0,
+        targetQty: targetRow ? targetRow.qty : 0,
+      });
+    }
+
+    return {
+      moveId: move.id,
+      moveName: move.name,
+      savedAt: Date.now(),
+      sourceName: move.store.name,
+      targetName: target.name,
+      sourceCount: items.filter((item) => item.sourceQty > EPS).length,
+      sourceTotal: items.reduce((sum, item) => sum + item.sourceQty, 0),
+      targetCount: items.filter((item) => item.targetQty > EPS).length,
+      targetTotal: items.reduce((sum, item) => sum + item.targetQty, 0),
+      items,
+      pending: [],
+    };
+  }
+
+  // -------- выгрузка очереди
+
+  /**
+   * Отправляет накопленные в офлайне позиции в документы в порядке
+   * оприходование → списание → перемещение.
+   *
+   * Ошибка конкретной строки (недостаточно товара, товар удалён) не прерывает
+   * выгрузку — строка попадает в `failed` и остаётся в очереди. Прерывают
+   * только потеря связи, отказ авторизации и перезагрузка сервера: уже
+   * отправленные строки к этому моменту сняты через `onSent`, повтор продолжит
+   * с оставшихся. На 429 делаем паузу и повторяем строку.
+   */
+  async pushPending(docs, pending, hooks = {}) {
+    const onProgress = hooks.onProgress || (() => {});
+    const onSent = hooks.onSent || (() => {});
+    let sent = 0;
+    const skipped = [];
+    const failed = [];
+
+    for (const type of SYNC_ORDER) {
+      const lines = pending.filter((line) => line.type === type);
+      if (lines.length === 0) continue;
+      const doc = docs[type];
+      if (!doc) {
+        skipped.push(...lines);
+        continue;
+      }
+      for (const line of lines) {
+        onProgress(line);
+        let attempt = 0;
+        for (;;) {
+          try {
+            if (line.productHref) await this.addItemByHref(doc, line.productHref, line.quantity);
+            else await this.addItem(doc, line.code, line.quantity);
+            // Сразу сообщаем об отправленной строке: если следующая упадёт,
+            // эта не уйдёт повторно.
+            onSent(line);
+            sent += 1;
+            break;
+          } catch (error) {
+            if (!(error instanceof ApiError)) throw error;
+            if (error.rateLimited && attempt < LIMITS.RATE_RETRIES) {
+              attempt += 1;
+              await new Promise((resolve) => setTimeout(resolve, LIMITS.RATE_PAUSE_MS * attempt));
+              continue;
+            }
+            if (error.abortsBatch) throw error;
+            failed.push({ line, reason: error.message });
+            break;
+          }
+        }
+      }
+    }
+    return { sent, skipped, failed };
+  }
+
+  // -------- единицы измерения
+
+  /**
+   * Единица измерения товара. В API `uom` — meta-ссылка без имени, поэтому имя
+   * берём из раскрытого объекта, иначе из справочника `entity/uom`. Если
+   * единицы нет вовсе, возвращаем базовую `шт` — иначе в строке осталось бы
+   * только число.
+   */
+  async uomName(element) {
+    if (!element) return DEFAULT_UOM;
+    const expanded = strOf(element, 'name');
+    if (expanded && expanded.trim()) return expanded.trim();
+    const href = hrefOf(element);
+    if (!href) return DEFAULT_UOM;
+    const dictionary = await this.uomDictionary();
+    return dictionary.get(uuidOf(href)) || DEFAULT_UOM;
+  }
+
+  async uomDictionary() {
+    if (this.uomCache) return this.uomCache;
+    const map = new Map();
+    try {
+      for (const row of rowsOf(await this.api.uoms(LIMITS.UOM_LIMIT))) {
+        const id = strOf(row, 'id');
+        if (id) map.set(id, strOf(row, 'name') || '');
+      }
+    } catch {
+      // Справочник недоступен — работаем без единиц измерения, не ломая сканирование.
+    }
+    if (map.size > 0) this.uomCache = map;
+    return map;
+  }
+
+  // -------- тексты ошибок
+
+  notFound(type) {
+    return `Документ «${DOC[type].title}» с таким номером или ID не найден`;
+  }
+
+  emptyMessage(type) {
+    return `Укажите номер или ID документа «${DOC[type].title}» в настройках`;
+  }
+}
+
+function firstNonBlank(...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value;
+    if (typeof value === 'number') return String(value);
+  }
+  return '';
+}
+
+function barcodeOf(row) {
+  const barcodes = row && row.barcodes;
+  if (!Array.isArray(barcodes)) return '';
+  for (const entry of barcodes) {
+    if (!entry || typeof entry !== 'object') continue;
+    for (const field of BARCODE_FIELDS) {
+      const value = strOf(entry, field);
+      if (value && value.trim()) return value.trim();
+    }
+  }
+  return '';
+}
+
+module.exports = {
+  DocumentRepository,
+  // чистые хелперы — используются тестами
+  uuidOf,
+  hrefOf,
+  metaTypeOf,
+  objOf,
+  strOf,
+  rowsOf,
+  stockValue,
+  quantityInDocument,
+  mergePosition,
+  barcodeOf,
+  firstNonBlank,
+  SEARCH_FIELDS,
+};
