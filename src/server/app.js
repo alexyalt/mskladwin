@@ -216,6 +216,8 @@ function createApp(options) {
       if (Array.isArray(body.voiceScenarios)) next.voiceScenarios = body.voiceScenarios;
       if (body.voiceNameLength !== undefined) next.voiceNameLength = body.voiceNameLength;
       if (body.voiceRates !== undefined) next.voiceRates = body.voiceRates;
+      if (body.voiceOrder !== undefined) next.voiceOrder = body.voiceOrder;
+      if (body.markTexts !== undefined) next.markTexts = body.markTexts;
       settings.save(next);
       if (voice) {
         try {

@@ -167,6 +167,15 @@
       var rate = rates[input.getAttribute('data-rate')];
       input.value = rate ? String(rate) : '';
     });
+    var order = settings.voiceOrder || {};
+    orderInputs().forEach(function (input) {
+      var value = order[input.getAttribute('data-order')];
+      input.value = value ? String(value) : '';
+    });
+    var markTexts = settings.markTexts || {};
+    $('f-mark-match').value = markTexts.match || '';
+    $('f-mark-noarticle').value = markTexts.noArticle || '';
+    $('f-mark-orphan').value = markTexts.orphan || '';
     $('f-voice-name-length').value = settings.voiceNameLength == null ? 30 : settings.voiceNameLength;
     $('f-voice-python').value = settings.voicePython || '';
     $('f-voice-model').value = settings.voiceModel || '';
@@ -179,7 +188,6 @@
     code: 'Код товара',
     name: 'Название',
     stock: 'Остаток',
-    buh: 'Остаток и БУХ',
     mark: 'Сверка с БУ',
   };
 
@@ -190,6 +198,34 @@
   /** Поля скорости: по одному на сценарий, пустое — обычная скорость. */
   function rateInputs() {
     return Array.prototype.slice.call(document.querySelectorAll('#voice-menu input[data-rate]'));
+  }
+
+  /**
+   * Поля порядка: по одному на сценарий. Номер, а не перетаскивание строк — так порядок
+   * не сбивается, когда пункт включают/выключают, и его видно в файле настроек.
+   */
+  function orderInputs() {
+    return Array.prototype.slice.call(document.querySelectorAll('#voice-menu input[data-order]'));
+  }
+
+  /** Номера порядка из полей: целые 1…99, пустое поле — значение по умолчанию. */
+  function selectedOrder() {
+    var order = {};
+    orderInputs().forEach(function (input) {
+      var value = parseInt(input.value, 10);
+      if (!isFinite(value)) return;
+      order[input.getAttribute('data-order')] = Math.min(99, Math.max(1, value));
+    });
+    return order;
+  }
+
+  /** Свои тексты маркеров: пустое поле не отправляем — сервер подставит значение по умолчанию. */
+  function selectedMarkTexts() {
+    return {
+      match: $('f-mark-match').value,
+      noArticle: $('f-mark-noarticle').value,
+      orphan: $('f-mark-orphan').value,
+    };
   }
 
   /** Скорости из полей: 0.5…2.0, 1.0 не сохраняем (это «как обычно»). */
@@ -263,6 +299,8 @@
       voiceScenarios: selectedScenarios(),
       voiceNameLength: parseInt($('f-voice-name-length').value, 10) || 0,
       voiceRates: selectedRates(),
+      voiceOrder: selectedOrder(),
+      markTexts: selectedMarkTexts(),
       voicePython: $('f-voice-python').value,
       voiceModel: $('f-voice-model').value,
       voiceSpeaker: $('f-voice-speaker').value,
@@ -349,14 +387,16 @@
     result = result || { kind: 'idle' };
     var box = $('result');
     box.classList.toggle('error', result.error === true);
-    // Сверка с БУ по наличию: БРАВО / СИГМА / ОШИБКА БРАВО.
+    // Сверка с БУ по наличию: текст маркера настраиваемый, поэтому красим по коду исхода
+    // (`buhMarkKind`), а не по сравнению строк.
     var markEl = $('result-mark');
     var mark = result.kind === 'success' ? result.markLine || '' : '';
+    var markKind = result.kind === 'success' ? result.buhMarkKind || '' : '';
     markEl.hidden = !mark;
     markEl.textContent = mark;
-    markEl.classList.toggle('error', mark === 'ОШИБКА БРАВО');
-    markEl.classList.toggle('warn', mark === 'СИГМА');
-    markEl.classList.toggle('ok', mark === 'БРАВО');
+    markEl.classList.toggle('error', markKind === 'orphan');
+    markEl.classList.toggle('warn', markKind === 'noArticle');
+    markEl.classList.toggle('ok', markKind === 'match');
     if (result.kind === 'success') {
       $('result-line').textContent = result.line;
       $('result-name').textContent = result.name;
@@ -654,6 +694,17 @@
     $('f-voice-speaker').addEventListener('change', saveExtras);
     voiceBoxes().forEach(function (box) {
       box.addEventListener('change', saveExtras);
+    });
+    // Порядок, скорость и тексты маркеров сохраняем сразу: их меняют по одному полю,
+    // и потерять набранное из-за незакрытой формы неудобно.
+    orderInputs().forEach(function (input) {
+      input.addEventListener('change', saveExtras);
+    });
+    rateInputs().forEach(function (input) {
+      input.addEventListener('change', saveExtras);
+    });
+    ['f-mark-match', 'f-mark-noarticle', 'f-mark-orphan'].forEach(function (id) {
+      $(id).addEventListener('change', saveExtras);
     });
     $('open-labels').addEventListener('click', function () {
       api('POST', '/api/settings', settingsPayload()).then(function () {

@@ -30,34 +30,59 @@ const MARKS = Object.freeze({
 });
 
 /**
- * Маркер сверки для отсканированного товара.
- * @param {string} article артикул товара в МойСклад (`ms_art`), может быть пустым
- * @param {(code: string) => boolean} exists есть ли нормализованный код в перечне БУ
- * @returns {string} '' — сверка выключена или проверить нечего (нет артикула — СИГМА,
- *   поэтому '' возвращается только при отключённой сверке; см. `markFor`)
+ * Код исхода сверки — без текста, чтобы интерфейс красил строку, не сравнивая
+ * строки с настраиваемым текстом маркера.
+ * @param {string} article
+ * @param {(code: string) => boolean} exists
+ * @returns {'match'|'noArticle'|'orphan'|''} '' — сверка недоступна
  */
-function presenceMark(article, exists) {
+function presenceKind(article, exists) {
   if (typeof exists !== 'function') return '';
   const code = normalizeCode(article);
   // Артикул пуст или состоит из одних пробелов — в карточке нет кода БП.
-  if (!code) return MARKS.noArticle;
-  return exists(code) ? MARKS.match : MARKS.orphan;
+  if (!code) return 'noArticle';
+  return exists(code) ? 'match' : 'orphan';
+}
+
+/**
+ * Текст маркера по коду исхода: свой текст из настроек, иначе значение по умолчанию.
+ * @param {string} kind
+ * @param {object} [texts] {match, noArticle, orphan}
+ * @returns {string}
+ */
+function markText(kind, texts) {
+  if (!kind) return '';
+  const custom = texts && typeof texts === 'object' ? String(texts[kind] == null ? '' : texts[kind]).trim() : '';
+  return custom || MARKS[kind] || '';
+}
+
+/**
+ * Маркер сверки для отсканированного товара.
+ * @param {string} article артикул товара в МойСклад (`ms_art`), может быть пустым
+ * @param {(code: string) => boolean} exists есть ли нормализованный код в перечне БУ
+ * @param {object} [texts] свои тексты маркеров (иначе `MARKS`)
+ * @returns {string} '' — сверка выключена или проверить нечего (нет артикула — СИГМА,
+ *   поэтому '' возвращается только при отключённой сверке; см. `markFor`)
+ */
+function presenceMark(article, exists, texts) {
+  return markText(presenceKind(article, exists), texts);
 }
 
 /**
  * Маркер для результата скана: null, если сверка недоступна (нет файла/книги).
  * @param {string} article
  * @param {{has: (code: string) => boolean}|null} book
+ * @param {object} [texts] свои тексты маркеров из настроек
  * @returns {string}
  */
-function markFor(article, book) {
+function markFor(article, book, texts) {
   if (!book || typeof book.has !== 'function') return '';
   try {
-    return presenceMark(article, (code) => book.has(code));
+    return presenceMark(article, (code) => book.has(code), texts);
   } catch {
     // Битая таблица не должна мешать сканированию — просто молчим маркером.
     return '';
   }
 }
 
-module.exports = { MARKS, presenceMark, markFor };
+module.exports = { MARKS, presenceKind, markText, presenceMark, markFor };

@@ -11,7 +11,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 
-const { MARKS, presenceMark, markFor } = require('../src/server/buh-check');
+const { MARKS, presenceKind, markText, presenceMark, markFor } = require('../src/server/buh-check');
 const offline = require('../src/server/offline');
 const { Session } = require('../src/server/session');
 const { SettingsStore } = require('../src/server/settings');
@@ -48,6 +48,25 @@ test('presenceMark: код найден — БРАВО, нет артикула 
   assert.equal(presenceMark('БП-00009999', exists), MARKS.orphan);
   // Сверка выключена — маркера нет.
   assert.equal(presenceMark('БП-00001235', null), '');
+});
+
+test('свои тексты маркеров: substitute за БРАВО/СИГМА/ОШИБКА БРАВО, код исхода не меняется', () => {
+  const exists = (code) => code === 'БП-00001235';
+  const texts = { match: 'ЕСТЬ', noArticle: 'НЕ РАЗМЕЧЕН', orphan: 'НЕТ В БУ' };
+
+  assert.equal(presenceKind('БП-0000 1235', exists), 'match');
+  assert.equal(presenceKind('', exists), 'noArticle');
+  assert.equal(presenceKind('БП-00009999', exists), 'orphan');
+  assert.equal(presenceKind('БП-00001235', null), '');
+
+  assert.equal(presenceMark('БП-0000 1235', exists, texts), 'ЕСТЬ');
+  assert.equal(presenceMark('', exists, texts), 'НЕ РАЗМЕЧЕН');
+  assert.equal(presenceMark('БП-00009999', exists, texts), 'НЕТ В БУ');
+  assert.equal(markFor('БП-00009999', { has: exists }, texts), 'НЕТ В БУ');
+  // Пустая настройка — значение по умолчанию, а не пустой маркер.
+  assert.equal(markText('match', { match: '  ' }), MARKS.match);
+  assert.equal(markText('match', null), MARKS.match);
+  assert.equal(markText('', texts), '');
 });
 
 test('markFor: битая таблица не мешает сканированию', () => {
@@ -119,11 +138,12 @@ test('buildSegments: артикул не озвучивается, из кода
   assert.deepEqual(segments, [{ mode: 'g', text: '6408' }]);
 });
 
-test('buildSegments: сценарий buh приоритетнее остатка, как раньше', () => {
+test('buildSegments: сценарий buh удалён — остаток звучит отдельно, учет не дублируется', () => {
   const result = scan({ buhLeft: 8, buhMark: 'БРАВО' });
-  assert.deepEqual(buildSegments(result, ['buh']), [{ mode: 'n', text: '10 БУХ 8' }]);
-  assert.deepEqual(buildSegments(result, ['stock', 'buh']), [{ mode: 'n', text: '10 БУХ 8' }]);
-  assert.deepEqual(buildSegments(scan({ buhLeft: null }), ['stock', 'buh']), [{ mode: 'n', text: '10' }]);
+  assert.deepEqual(buildSegments(result, ['buh']), []);
+  assert.deepEqual(buildSegments(result, ['stock', 'buh']), [{ mode: 'n', text: '10' }]);
+  // Маркер сверки берёт текст из настроек и звучит как есть.
+  assert.deepEqual(buildSegments(scan({ buhMark: 'ЕСТЬ' }), ['mark']), [{ mode: 'r', text: 'ЕСТЬ' }]);
 });
 
 test('buildPayload: сегменты склеиваются в одну строку протокола', () => {

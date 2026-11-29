@@ -12,15 +12,17 @@
  * а интерфейс после звука успешного скана просит её озвучить (`/api/voice/say`), поэтому
  * голос всегда звучит ПОСЛЕ сигнала, а не наперегонки с ним.
  *
- * Сценарии (settings.voiceScenarios), произносятся в этом же порядке:
+ * Сценарии (settings.voiceScenarios): включённые произносятся в порядке номеров
+ * (settings.voiceOrder, меньше — раньше), при равных номерах — в порядке списка:
  * - `code`  — «Код товара»: код МойСклад (он напечатан на этикетке) по группам цифр:
  *   `6408` → «шестьдесят четыре ноль восемь». Артикул БП не озвучивается — префикс
  *   одинаков у всех позиций и на каждом скане съедал бы время;
  * - `stock` — «Озвучка остатка»: `{остаток на исходном складе}`;
- * - `buh`   — «Озвучка БУХ»: `{остаток} БУХ {buh_left}`, только если код найден
- *   в CSV сверки (если buh_left = 0 — «10 БУХ 0»). Если кода нет — остаётся `stock`;
- * - `mark`  — «Сверка с БУ по наличию»: `БРАВО` / `СИГМА` / `ОШИБКА БРАВО`
- *   (см. `buh-check.js`), озвучивается как есть.
+ * - `mark`  — «Сверка с БУ по наличию»: текст маркера из настроек (`markTexts`),
+ *   по умолчанию `БРАВО` / `СИГМА` / `ОШИБКА БРАВО` (см. `buh-check.js`).
+ *
+ * Отдельного сценария «БУХ» больше нет: остаток по учёту дублировал остаток склада
+ * и путал порядок — количество в таблице учёта осталось на экране, но не в голосе.
  *
  * Режим чтения цифр задаётся сегментом и исполняется воркером: `n` — числом,
  * `d` — по цифрам, `g` — по группам, `r` — как есть.
@@ -48,28 +50,43 @@ function spokenNumber(value) {
 /**
  * Сегменты фразы для успешного скана: режим чтения цифр + текст (+ скорость).
  * @param {object} result `session.result` со `code`, `name`, `stockLeft`, `buhLeft`, `buhMark`
- * @param {string[]} scenarios включённые сценарии в нужном порядке
- * @param {{nameLength?: number, rates?: object}} [options] длина названия и скорости по сценариям
+ * @param {string[]} scenarios включённые сценарии
+ * @param {{nameLength?: number, rates?: object, order?: object}} [options] длина названия,
+ *   скорости и номера порядка по сценариям
  * @returns {Array<{mode: string, text: string, rate?: number}>}
  */
 function buildSegments(result, scenarios, options = {}) {
   if (!result || result.kind !== 'success' || result.error) return [];
-  const list = Array.isArray(scenarios) ? scenarios : [];
+  const list = orderedScenarios(Array.isArray(scenarios) ? scenarios : [], options && options.order);
   const rates = options && options.rates && typeof options.rates === 'object' ? options.rates : {};
   const nameLength = nameLengthOf(options && options.nameLength);
   const segments = [];
-  // Порядок ровно такой, как в настройках: подсказку настраивают под свой порядок работы.
-  // «10 БУХ 8» содержит остаток, поэтому при включённом БУХ отдельный остаток не звучит.
-  // Считаем сегмент БУХ заранее: если данных по учёту нет, остаток всё равно произносится.
-  const buhSegment = list.includes('buh') ? segmentFor('buh', result, nameLength) : null;
+  // Подсказку настраивают под свой порядок работы: сначала номера из настроек,
+  // при равных — порядок списка, а без номеров — просто порядок списка.
   for (const scenario of list) {
-    if (scenario === 'stock' && buhSegment) continue;
-    const segment = scenario === 'buh' ? buhSegment : segmentFor(scenario, result, nameLength);
+    const segment = segmentFor(scenario, result, nameLength);
     if (!segment) continue;
     const rate = clampRate(rates[scenario]);
     segments.push(rate && Math.abs(rate - 1) > 0.001 ? { ...segment, rate } : segment);
   }
   return segments;
+}
+
+/**
+ * Порядок произнесения: номера из настроек, при равных — как в списке.
+ * Без номеров (`order` пуст) список берётся как есть — старые настройки звучат по-прежнему.
+ */
+function orderedScenarios(list, order) {
+  const map = order && typeof order === 'object' ? order : null;
+  if (!map || Object.keys(map).length === 0) return list.slice();
+  const position = (name) => {
+    const value = Number(map[name]);
+    return Number.isFinite(value) && value > 0 ? value : Number.MAX_SAFE_INTEGER;
+  };
+  return list
+    .map((name, index) => ({ name, index, at: position(name) }))
+    .sort((left, right) => left.at - right.at || left.index - right.index)
+    .map((item) => item.name);
 }
 
 /** Один сценарий → один сегмент (или ничего, если данных нет). */
@@ -85,17 +102,12 @@ function segmentFor(scenario, result, nameLength) {
     return text ? { mode: 'r', text } : null;
   }
   if (scenario === 'stock') {
+    // Нет данных об остатке — молчим: «0» в наушнике означает «пусто на складе», а не «неизвестно».
+    if (result.stockLeft === null || result.stockLeft === undefined) return null;
     const stock = spokenNumber(result.stockLeft);
     return stock ? { mode: 'n', text: stock } : null;
   }
-  // «10 БУХ 8» — остаток и количество по учёту; без данных по учёту молчим и уступаем остатку.
-  if (scenario === 'buh') {
-    const stock = spokenNumber(result.stockLeft);
-    const hasBuh = result.buhLeft !== null && result.buhLeft !== undefined && Number.isFinite(Number(result.buhLeft));
-    if (!stock || !hasBuh) return null;
-    return { mode: 'n', text: `${stock} БУХ ${spokenNumber(result.buhLeft)}` };
-  }
-  // Маркер сверки по наличию: БРАВО / СИГМА / ОШИБКА БРАВО.
+  // Маркер сверки по наличию: текст из настроек, по умолчанию БРАВО / СИГМА / ОШИБКА БРАВО.
   if (scenario === 'mark') {
     return result.buhMark ? { mode: 'r', text: String(result.buhMark) } : null;
   }
@@ -172,7 +184,7 @@ class VoiceHints {
     this.exists = options.exists || ((file) => fs.existsSync(file));
     this.voice = options.voice || new Voice({ scriptPath: options.scriptPath || defaultScriptPath(), exists: this.exists });
     this.scenarios = [];
-    this.phraseOptions = { nameLength: DEFAULT_NAME_LENGTH, rates: {} };
+    this.phraseOptions = { nameLength: DEFAULT_NAME_LENGTH, rates: {}, order: {} };
     this.config = { python: '', model: '', speaker: '' };
     this.signature = '';
   }
@@ -196,6 +208,7 @@ class VoiceHints {
     this.phraseOptions = {
       nameLength: settings.voiceNameLength,
       rates: settings.voiceRates && typeof settings.voiceRates === 'object' ? { ...settings.voiceRates } : {},
+      order: settings.voiceOrder && typeof settings.voiceOrder === 'object' ? { ...settings.voiceOrder } : {},
     };
     const enabled = this.scenarios.length > 0;
     const config = this.configFor(settings);
@@ -244,6 +257,7 @@ module.exports = {
   VoiceHints,
   buildSpeech,
   buildSegments,
+  orderedScenarios,
   namePart,
   nameLengthOf,
   DEFAULT_NAME_LENGTH,

@@ -18,7 +18,7 @@ const { DocumentType, DOC, LIMITS, M } = require('./model');
 const { ApiError, createClient } = require('./moysklad');
 const { DocumentRepository } = require('./documents');
 const offline = require('./offline');
-const { markFor } = require('./buh-check');
+const { presenceKind, markText } = require('./buh-check');
 const { JsonFile } = require('./store');
 const { Journal } = require('./journal');
 const { formatQuantity, withUom, parseQuantity, formatTime } = require('./format');
@@ -213,18 +213,27 @@ class Session {
   }
 
   /**
-   * Маркер сверки по наличию: БРАВО / СИГМА / ОШИБКА БРАВО или '' (сверка выключена).
+   * Маркер сверки по наличию: код исхода (`match` / `noArticle` / `orphan` / '') и его текст
+   * из настроек (`markTexts`, по умолчанию БРАВО / СИГМА / ОШИБКА БРАВО).
+   * Код нужен интерфейсу для покраски: текст маркера настраиваемый, сравнивать его нельзя.
    * Ошибки таблицы не мешают сканированию.
    */
-  buhMark(added) {
-    const book = this.buh();
-    if (!book) return '';
+  buhMarkOf(added) {
+    const settings = this.settings.load();
+    const book = this.buh(settings);
+    if (!book) return { kind: '', text: '' };
     try {
-      return markFor(added.productArticle, book);
+      const kind = presenceKind(added.productArticle, (code) => book.has(code));
+      return { kind, text: markText(kind, settings.markTexts) };
     } catch (error) {
       console.error('[buh]', error.message);
-      return '';
+      return { kind: '', text: '' };
     }
+  }
+
+  /** Только текст маркера — для отладочных тестов и старых вызовов. */
+  buhMark(added) {
+    return this.buhMarkOf(added).text;
   }
 
   /** Снятие офлайн-скана с очереди возвращает количество в таблицу БУ (склады не трогаем). */
@@ -417,7 +426,7 @@ class Session {
 
   onAdded(added) {
     this.recordScan(added);
-    const buhMark = this.buhMark(added);
+    const buhMarkInfo = this.buhMarkOf(added);
     this.result = {
       kind: 'success',
       docType: added.docType,
@@ -425,12 +434,13 @@ class Session {
       code: added.productCode,
       codeLine: `код: ${added.productCode}`,
       line: resultLine(added),
-      // Строки «БУХ {n}» на экране больше нет: количество по учёту показывает сценарий
-      // озвучки `stock` («10 БУХ 8»), а на экране достаточно маркера сверки (`markLine`).
+      // Количество по учёту в фразе больше не звучит (сценария «БУХ» нет): на экране хватает
+      // остатка склада и маркера сверки (`markLine`). Поле оставлено для совместимости.
       buhLeft: added.buh && Number.isFinite(added.buh.left) ? added.buh.left : null,
-      // Сверка с БУ по наличию: «БРАВО» / «СИГМА» / «ОШИБКА БРАВО» (см. buh-check.js).
-      buhMark,
-      markLine: buhMark,
+      // Сверка с БУ по наличию: текст маркера из настроек + код исхода для покраски.
+      buhMark: buhMarkInfo.text,
+      buhMarkKind: buhMarkInfo.kind,
+      markLine: buhMarkInfo.text,
       // Остаток на исходном складе после операции — для голосовой подсказки.
       stockLeft: Number.isFinite(added.sourceAfter) ? added.sourceAfter : null,
       offline: this.offline,

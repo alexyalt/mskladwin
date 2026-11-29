@@ -15,18 +15,18 @@ const { VoiceHints, buildSpeech, resolveFrom, findPython } = require('../src/ser
 
 const ok = (extra) => ({ kind: 'success', error: false, stockLeft: 10, buhLeft: null, ...extra });
 
-test('buildSpeech: «Озвучка БУХ» — «10 БУХ 8», ноль проговаривается, нет кода — тишина', () => {
-  assert.equal(buildSpeech(ok({ buhLeft: 8 }), ['buh']), '10 БУХ 8');
-  assert.equal(buildSpeech(ok({ buhLeft: 0 }), ['buh']), '10 БУХ 0');
-  assert.equal(buildSpeech(ok({ buhLeft: -2 }), ['buh']), '10 БУХ минус 2');
-  assert.equal(buildSpeech(ok({ buhLeft: null }), ['buh']), '');
+test('сценария «БУХ» больше нет: количество по учёту остаётся на экране, но не в голосе', () => {
+  // Старые настройки со сценарием buh чистятся при загрузке, поэтому пустая фраза — норма.
+  assert.equal(buildSpeech(ok({ buhLeft: 8 }), ['buh']), '');
+  assert.equal(buildSpeech(ok({ buhLeft: 8, buhMark: 'БРАВО' }), ['stock', 'buh', 'mark']), '10 БРАВО');
 });
 
-test('buildSpeech: «Озвучка остатка» — только число; вместе с БУХ — БУХ приоритетнее', () => {
+test('buildSpeech: «Озвучка остатка» — только число, ноль проговаривается', () => {
   assert.equal(buildSpeech(ok(), ['stock']), '10');
   assert.equal(buildSpeech(ok({ stockLeft: 154 }), ['stock']), '154');
-  assert.equal(buildSpeech(ok({ buhLeft: 3 }), ['stock', 'buh']), '10 БУХ 3');
-  assert.equal(buildSpeech(ok({ buhLeft: null }), ['stock', 'buh']), '10');
+  assert.equal(buildSpeech(ok({ stockLeft: 0 }), ['stock']), '0');
+  assert.equal(buildSpeech(ok({ stockLeft: -2 }), ['stock']), 'минус 2');
+  assert.equal(buildSpeech(ok({ stockLeft: null }), ['stock']), '');
   assert.equal(buildSpeech(ok(), []), '');
   assert.equal(buildSpeech({ kind: 'error', error: true }, ['stock']), '');
 });
@@ -97,17 +97,17 @@ test('VoiceHints: включение прогревает воркер, выкл
   assert.equal(calls.length, 0);
   assert.equal(hints.say('10'), false);
 
-  hints.apply({ voiceScenarios: ['buh'], voiceModel: '/m.pt', voicePython: 'python' });
+  hints.apply({ voiceScenarios: ['stock', 'mark'], voiceModel: '/m.pt', voicePython: 'python' });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].child.written[0], '__warmup__\n');
-  assert.equal(hints.speechFor(ok({ buhLeft: 8 })), '10 БУХ 8');
-  assert.equal(hints.say('10 БУХ 8'), true);
+  assert.equal(hints.speechFor(ok({ buhMark: 'БРАВО' })), '10 БРАВО');
+  assert.equal(hints.say('10 БРАВО'), true);
 
   // те же настройки — без перезапуска
-  hints.apply({ voiceScenarios: ['buh'], voiceModel: '/m.pt', voicePython: 'python' });
+  hints.apply({ voiceScenarios: ['stock', 'mark'], voiceModel: '/m.pt', voicePython: 'python' });
   assert.equal(calls.length, 1);
 
   hints.apply({ voiceScenarios: [] });
   assert.equal(calls[0].child.killed, true);
-  assert.equal(hints.speechFor(ok({ buhLeft: 8 })), '');
+  assert.equal(hints.speechFor(ok({ buhMark: 'БРАВО' })), '');
 });
