@@ -172,6 +172,10 @@
       var value = order[input.getAttribute('data-order')];
       input.value = value ? String(value) : '';
     });
+    var speakers = settings.voiceSpeakers || {};
+    speakerInputs().forEach(function (select) {
+      select.value = speakers[select.getAttribute('data-speaker')] || '';
+    });
     var markTexts = settings.markTexts || {};
     $('f-mark-match').value = markTexts.match || '';
     $('f-mark-noarticle').value = markTexts.noArticle || '';
@@ -191,8 +195,48 @@
     mark: 'Сверка с БУ',
   };
 
+  /**
+   * Голоса Silero для меню настроек: тот же список, что VOICE_SPEAKERS на сервере
+   * (`src/server/voice-scenarios.js`). Пустое значение — общий голос воркера.
+   */
+  var VOICE_SPEAKERS = [
+    { value: '', label: 'как в воркере (baya)' },
+    { value: 'baya', label: 'baya — женский' },
+    { value: 'aidar', label: 'aidar — мужской' },
+    { value: 'kseniya', label: 'kseniya — женский' },
+    { value: 'xenia', label: 'xenia — женский' },
+    { value: 'eugene', label: 'eugene — мужской' },
+  ];
+
   function voiceBoxes() {
     return Array.prototype.slice.call(document.querySelectorAll('#voice-menu input[data-voice]'));
+  }
+
+  /** Поля голоса: по одному на пункт озвучки, пустое значение — голос воркера. */
+  function speakerInputs() {
+    return Array.prototype.slice.call(document.querySelectorAll('#voice-menu select[data-speaker]'));
+  }
+
+  /** Заполняет выпадающие списки голосов — один раз при запуске. */
+  function fillSpeakerOptions() {
+    speakerInputs().forEach(function (select) {
+      VOICE_SPEAKERS.forEach(function (item) {
+        var option = document.createElement('option');
+        option.value = item.value;
+        option.textContent = item.label;
+        select.appendChild(option);
+      });
+    });
+  }
+
+  /** Выбранные голоса: {name: 'aidar'}. Пустой выбор не отправляем — это голос воркера. */
+  function selectedSpeakers() {
+    var speakers = {};
+    speakerInputs().forEach(function (select) {
+      var value = select.value;
+      if (value) speakers[select.getAttribute('data-speaker')] = value;
+    });
+    return speakers;
   }
 
   /** Поля скорости: по одному на сценарий, пустое — обычная скорость. */
@@ -261,6 +305,24 @@
         return VOICE_LABELS[box.getAttribute('data-voice')] || box.getAttribute('data-voice');
       });
     $('voice-paths').hidden = names.length === 0;
+    // В свёрнутой строке видно, что включено и с какими настройками — раскрывать не нужно.
+    Array.prototype.forEach.call(document.querySelectorAll('#voice-menu details.voice-item'), function (details) {
+      var box = details.querySelector('input[data-voice]');
+      var tag = details.querySelector('[data-tags]');
+      if (!tag) return;
+      if (!box || !box.checked) {
+        tag.textContent = 'выкл';
+        return;
+      }
+      var parts = [];
+      var order = details.querySelector('input[data-order]');
+      if (order && order.value) parts.push('порядок ' + order.value);
+      var rate = details.querySelector('input[data-rate]');
+      parts.push('скорость ' + (rate && rate.value ? rate.value : '1'));
+      var speaker = details.querySelector('select[data-speaker]');
+      if (speaker && speaker.value) parts.push(speaker.value);
+      tag.textContent = parts.join(' · ');
+    });
   }
 
   /** Статус файла сверки и голосового воркера под соответствующими блоками. */
@@ -300,6 +362,7 @@
       voiceNameLength: parseInt($('f-voice-name-length').value, 10) || 0,
       voiceRates: selectedRates(),
       voiceOrder: selectedOrder(),
+      voiceSpeakers: selectedSpeakers(),
       markTexts: selectedMarkTexts(),
       voicePython: $('f-voice-python').value,
       voiceModel: $('f-voice-model').value,
@@ -703,6 +766,9 @@
     rateInputs().forEach(function (input) {
       input.addEventListener('change', saveExtras);
     });
+    speakerInputs().forEach(function (select) {
+      select.addEventListener('change', saveExtras);
+    });
     ['f-mark-match', 'f-mark-noarticle', 'f-mark-orphan'].forEach(function (id) {
       $(id).addEventListener('change', saveExtras);
     });
@@ -791,6 +857,7 @@
   }
 
   function init() {
+    fillSpeakerOptions();
     bind();
     Promise.all([api('GET', '/api/info'), api('GET', '/api/state')])
       .then(function (results) {
