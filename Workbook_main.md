@@ -13,11 +13,10 @@ Portable Windows-клиент МойСклада (порт Android-прилож�
 
 ## Состояние
 
-**Версия 1.1.3** (ветка `feat/1.1.2-voice-code-mark`), артефакт `msklad-1.1.3-portable.exe`. Сборка — GitHub Actions:
+**Версия 1.1.5** (ветка `feat/1.1.2-voice-code-mark`), артефакт `msklad-1.1.5-portable.exe`. Сборка — GitHub Actions:
 тесты и линт на `ubuntu-latest`, portable EXE на `windows-latest`, Release по тегу `v*`
-через `secrets.GITHUB_TOKEN`.
-
-Реализ 1.1.3 оформлен тегом `v1.1.3` на коммите ветки; `main` пока на 1.1.1 — merge отдельным шагом.
+через `secrets.GITHUB_TOKEN`. Ветка ушла вперёд `main` на релизы 1.1.2…1.1.5; merge в `main`
+не выполнялся — по указанию работать в ветке до отдельной команды.
 
 ## История итераций
 
@@ -154,6 +153,33 @@ Release создан самим workflow через `secrets.GITHUB_TOKEN`, PAT 
 **Merge в main не выполнялся** — по указанию релиз выпущен из ветки `feat/1.1.2-voice-code-mark`, ветка жива.
 Перед будущим merge: перенести эту секцию в `Workbook_main.md` (файл уже ведётся как main-ный), проверить, что
 раздел 14 в `ARCHITECTURE.md` (запись про 1.1.4) актуален.
+
+### 1.1.5 — свой голос на сценарий, обрыв речи, свёрнутые настройки
+
+Доработка озвучки по замечаниям к 1.1.4: прервать предыдущую фразу, развести голоса по
+сценариям, разгрузить экран настроек.
+
+- **Обрыв реплики.** `Voice.cancel()` пишет в stdin воркера `__stop__`. Воркер снимает звук на
+  ходу: воспроизведение идёт в отдельном потоке, `sd.stop()` вызывается из главного, а флаг
+  отмены (`stopping`/`serial`) опрашивается и во время проигрывания (`play_samples`), и между
+  предложениями, и до/после синтеза. Поэтому старая фраза не договаривается, даже если `sd.stop()`
+  пришёл раньше старта `sd.play()`. Новая реплика отменяет предыдущую всегда — даже когда у нового
+  кода озвучивать нечего.
+- **Голос на сценарий.** `settings.voiceSpeakers` = `{ code, name, stock, mark }`; список голосов
+  Silero v5_ru и подписи — `VOICE_SPEAKERS` / `VOICE_SPEAKER_LABELS` в `voice-scenarios.js`
+  (`''`, `baya`, `aidar`, `kseniya`, `xenia`, `eugene`). Пустое значение — голос воркера
+  (`settings.voiceSpeaker`, он же `--speaker`). В протокол добавлена пометка сегмента
+  `g@1.2~aidar:6408`; `tts_text.parse_line` отдаёт `{ mode, text, rate, speaker }`, воркер
+  передаёт `speaker` в `apply_tts`. Чистка значений — `sanitizeSpeakers` (`settings.js`) и
+  `clampSpeaker` (`voice.js`).
+- **Интерфейс настроек.** Каждый сценарий — `<details class="voice-item">` со стрелкой: в свёрнутой
+  строке название, галочка и короткие пометки (порядок, скорость, голос), поля — внутри. Сетка
+  полей (`grid-template-columns: repeat(auto-fit, minmax(...))`) убрала перенос строки у скорости
+  «Название товара». Теги в свёрнутой строке обновляются из тех же значений, что уходят в
+  `voiceSpeakers` / `voiceOrder` / `voiceRates`.
+- Тесты: 92 (`buh`, `voice`, `voice-cancel`, `voice-speaker`, `voice-order`, `voice-code-mark`,
+  `tts-text`, `tts_python play/samples`), линт `scripts/check-syntax.js`, CI не менялся.
+- Версия 1.1.4 → 1.1.5 в `package.json` / `package-lock.json`, README и ARCHITECTURE обновлены.
 
 ## Открытые задачи на следующую итерацию
 
