@@ -56,6 +56,42 @@ DEFAULT_SPEAKER = "baya"
 SAMPLE_RATE = 48000
 # Сколько ждать проигрыватель, прежде чем проверить, не пора ли выходить.
 PLAYER_TICK = 0.2
+# Опрос отмены во время проигрывания: новая реплика (`__stop__`/новый код) должна оборвать звук
+# сразу, а не после окончания фразы. Шаг короткий, чтобы обрыв был почти мгновенным.
+PLAY_POLL = 0.05
+
+
+def play_samples(sd, samples, sample_rate, cancelled=None):
+    """Проигрывает массив и ждёт конца; прерывает на ходу, как только `cancelled()` вернул True.
+
+    Раньше `sd.play()` шёл после последней проверки отмены: `sd.stop()` из другого потока,
+    пришедший в это окно, ничего не останавливал, и фраза доигрывала до конца. Теперь отмена
+    проверяется и после старта воспроизведения, поэтому `sd.stop()` всегда снимает звук.
+    Возвращает False, если воспроизведение было прервано.
+    """
+    if cancelled and cancelled():
+        return False
+    sd.play(samples, sample_rate)
+    if cancelled is None:
+        sd.wait()
+        return True
+    finished = threading.Event()
+
+    def waiter():
+        try:
+            sd.wait()
+        finally:
+            finished.set()
+
+    threading.Thread(target=waiter, daemon=True).start()
+    while not finished.wait(PLAY_POLL):
+        if cancelled():
+            try:
+                sd.stop()  # sd.wait() в потоке-ожидателе вернётся сразу
+            except Exception:  # noqa: BLE001 — звук уже мог закончиться
+                pass
+            return False
+    return True
 
 
 def parse_args(argv):
@@ -128,9 +164,7 @@ def main(argv):
         # и тогда эта проверка — последняя возможность не начинать устаревшую фразу.
         if cancelled and cancelled():
             return False
-        sd.play(samples, SAMPLE_RATE)
-        sd.wait()
-        return True
+        return play_samples(sd, samples, SAMPLE_RATE, cancelled)
 
     def speak_line(line, cancelled=None):
         """Одна строка протокола: сегменты через «|» произносятся подряд.

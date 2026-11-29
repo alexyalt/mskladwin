@@ -91,13 +91,17 @@ test('tts_worker.py разбирает команду __stop__ до разбор
   assert.ok(source.indexOf('lowered == "__stop__"') < source.indexOf('value = bump_serial()'));
 });
 
-test('tts_worker.py проверяет отмену прямо перед стартом звука', () => {
+test('tts_worker.py проверяет отмену перед стартом звука и во время проигрывания', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'tts', 'tts_worker.py'), 'utf8');
-  const play = source.indexOf('sd.play(');
+  // Ищем именно вызов `sd.play(samples`, а не упоминание в докстринге.
+  const play = source.indexOf('sd.play(samples');
   assert.ok(play > 0);
-  // Синтез и передискретизация идут дольше, чем живёт актуальный код: если проверка осталась
-  // только перед синтезом, `sd.stop()` успевает вхолостую и старое название всё равно звучит.
+  // Проверка отмены стоит прямо перед стартом звука (в `play_samples`).
   const guard = source.lastIndexOf('if cancelled and cancelled():', play);
   assert.ok(guard > 0 && guard < play);
   assert.ok(play - guard < 220);
+  // После старта отмена опрашивается снова: `sd.stop()`, пришедший в окне между проверкой и
+  // `sd.play()`, не должен пропасть — иначе фраза доиграет до конца.
+  assert.ok(source.indexOf('if cancelled():', play) > play, 'отмена должна опрашиваться после sd.play');
+  assert.match(source, /sd\.stop\(\)/);
 });
