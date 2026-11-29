@@ -425,10 +425,8 @@ class Session {
       code: added.productCode,
       codeLine: `код: ${added.productCode}`,
       line: resultLine(added),
-      // «БУХ {buh_left}» — выводится после строки результата, только если код найден в CSV.
-      // Если в CSV только коды (без количеств), остатка нет — строку не выводим,
-      // иначе на экране появилось бы ложное «БУХ 0».
-      buhLine: added.buh && Number.isFinite(added.buh.left) ? `БУХ ${formatQuantity(added.buh.left)}` : '',
+      // Строки «БУХ {n}» на экране больше нет: количество по учёту показывает сценарий
+      // озвучки `stock` («10 БУХ 8»), а на экране достаточно маркера сверки (`markLine`).
       buhLeft: added.buh && Number.isFinite(added.buh.left) ? added.buh.left : null,
       // Сверка с БУ по наличию: «БРАВО» / «СИГМА» / «ОШИБКА БРАВО» (см. buh-check.js).
       buhMark,

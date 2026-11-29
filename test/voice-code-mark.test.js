@@ -200,7 +200,6 @@ test('сквозной скан: маркер сверки по наличию �
   const matched = await session.submit('2000000000011', '1', DocumentType.MOVE);
   assert.equal(matched.error, false);
   assert.equal(matched.buhMark, MARKS.match);
-  assert.equal(matched.buhLine, ''); // количеств в перечне нет — строки БУХ нет
   assert.deepEqual(buildSegments(matched, ['code', 'mark']), [
     { mode: 'g', text: '6408' },
     { mode: 'r', text: 'БРАВО' },

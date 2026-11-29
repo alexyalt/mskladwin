@@ -20,7 +20,7 @@
 
     python tts_worker.py --model ..\\sileroTTS\\model\\v5_ru.pt
     > g:6408|n:10|r:БРАВО
-    > 10 БУХ 8
+    > g@1.2:6408|n:10|r:БРАВО
     > run
 
 Пустая строка — не выход (в отличие от примера-скрипта), а пустой stdin (EOF) —
@@ -88,11 +88,25 @@ def main(argv):
         parts = re.split(r"(?<=[.!?])\s+|\n+", text)
         return [part.strip() for part in parts if part.strip()]
 
-    def speak_text(text):
+    def apply_rate(samples, rate):
+        """Скорость речи: линейная передискретизация. 1.2 — быстрее, 0.8 — медленнее.
+
+        Silero не умеет менять темп напрямую, поэтому меняем длину сигнала: тон
+        сдвигается вместе с темпом, но для подсказок из двух-трёх слов это
+        незаметно, а главное — скорость считается на месте и не требует
+        перезапуска модели.
+        """
+        if not rate or abs(rate - 1.0) < 0.01 or samples.size < 2:
+            return samples
+        new_length = max(1, int(round(samples.size / rate)))
+        positions = np.linspace(0.0, samples.size - 1, new_length)
+        return np.interp(positions, np.arange(samples.size), samples).astype(np.float32)
+
+    def speak_text(text, rate=None):
         if not text.strip():
             return
         audio = model.apply_tts(text=text, speaker=args.speaker, sample_rate=SAMPLE_RATE)
-        samples = audio.numpy().astype(np.float32)
+        samples = apply_rate(audio.numpy().astype(np.float32), rate)
         if args.volume and args.volume != 1.0:
             samples = np.clip(samples * args.volume, -1.0, 1.0)
         sd.play(samples, SAMPLE_RATE)
@@ -100,14 +114,14 @@ def main(argv):
 
     def speak_line(line):
         """Одна строка протокола: сегменты через «|» произносятся подряд."""
-        for mode, text in tts_text.parse_line(line):
+        for mode, text, rate in tts_text.parse_line(line):
             prepared = tts_text.render(mode, text)
             if not prepared.strip():
                 continue
-            print(prepared, flush=True)
+            print(f"{prepared} @{rate}" if rate else prepared, flush=True)
             for sentence in split_into_sentences(prepared):
                 try:
-                    speak_text(sentence)
+                    speak_text(sentence, rate)
                 except Exception as error:  # noqa: BLE001 — одна фраза не должна ронять воркер
                     print(f"ошибка воспроизведения: {error}", file=sys.stderr, flush=True)
 

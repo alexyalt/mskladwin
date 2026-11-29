@@ -162,6 +162,12 @@
     voiceBoxes().forEach(function (box) {
       box.checked = scenarios.indexOf(box.getAttribute('data-voice')) >= 0;
     });
+    var rates = settings.voiceRates || {};
+    rateInputs().forEach(function (input) {
+      var rate = rates[input.getAttribute('data-rate')];
+      input.value = rate ? String(rate) : '';
+    });
+    $('f-voice-name-length').value = settings.voiceNameLength == null ? 30 : settings.voiceNameLength;
     $('f-voice-python').value = settings.voicePython || '';
     $('f-voice-model').value = settings.voiceModel || '';
     $('f-voice-speaker').value = settings.voiceSpeaker || '';
@@ -171,13 +177,31 @@
   /** Подписи пунктов меню озвучки — те же имена, что в свёрнутом виде. */
   var VOICE_LABELS = {
     code: 'Код товара',
-    stock: 'Озвучка остатка',
-    buh: 'Озвучка БУХ',
+    name: 'Название',
+    stock: 'Остаток',
+    buh: 'Остаток и БУХ',
     mark: 'Сверка с БУ',
   };
 
   function voiceBoxes() {
     return Array.prototype.slice.call(document.querySelectorAll('#voice-menu input[data-voice]'));
+  }
+
+  /** Поля скорости: по одному на сценарий, пустое — обычная скорость. */
+  function rateInputs() {
+    return Array.prototype.slice.call(document.querySelectorAll('#voice-menu input[data-rate]'));
+  }
+
+  /** Скорости из полей: 0.5…2.0, 1.0 не сохраняем (это «как обычно»). */
+  function selectedRates() {
+    var rates = {};
+    rateInputs().forEach(function (input) {
+      var value = parseFloat(String(input.value).replace(',', '.'));
+      if (!isFinite(value) || value <= 0) return;
+      var clamped = Math.min(2, Math.max(0.5, Math.round(value * 100) / 100));
+      if (Math.abs(clamped - 1) > 0.001) rates[input.getAttribute('data-rate')] = clamped;
+    });
+    return rates;
   }
 
   function selectedScenarios() {
@@ -200,7 +224,6 @@
       .map(function (box) {
         return VOICE_LABELS[box.getAttribute('data-voice')] || box.getAttribute('data-voice');
       });
-    $('voice-summary').textContent = names.length ? names.join(', ') : 'выключены';
     $('voice-paths').hidden = names.length === 0;
   }
 
@@ -238,6 +261,8 @@
       buhEnabled: $('f-buh').checked,
       buhFile: $('f-buh-file').value,
       voiceScenarios: selectedScenarios(),
+      voiceNameLength: parseInt($('f-voice-name-length').value, 10) || 0,
+      voiceRates: selectedRates(),
       voicePython: $('f-voice-python').value,
       voiceModel: $('f-voice-model').value,
       voiceSpeaker: $('f-voice-speaker').value,
@@ -324,11 +349,6 @@
     result = result || { kind: 'idle' };
     var box = $('result');
     box.classList.toggle('error', result.error === true);
-    var buhEl = $('result-buh');
-    buhEl.hidden = !(result.kind === 'success' && result.buhLine);
-    buhEl.textContent = result.kind === 'success' ? result.buhLine || '' : '';
-    buhEl.classList.toggle('zero', result.buhLeft === 0);
-    buhEl.classList.toggle('minus', typeof result.buhLeft === 'number' && result.buhLeft < 0);
     // Сверка с БУ по наличию: БРАВО / СИГМА / ОШИБКА БРАВО.
     var markEl = $('result-mark');
     var mark = result.kind === 'success' ? result.markLine || '' : '';

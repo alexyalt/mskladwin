@@ -145,20 +145,17 @@ test('офлайн-скан пишет в CSV и отдаёт «БУХ {buh_left
   const first = await session.submit('2000000000011', '1', DocumentType.MOVE);
   assert.equal(first.error, false);
   assert.equal(first.line, '[9 шт] - (1 шт) - {1 шт}');
-  assert.equal(first.buhLine, 'БУХ 3');
   assert.equal(first.buhLeft, 3);
   assert.equal(first.stockLeft, 9);
 
   // Ввод артикула с пробелом тоже находит товар.
   const second = await session.submit('БП-0000 6335', '3', DocumentType.MOVE);
-  assert.equal(second.buhLine, 'БУХ 0');
 
   const text = fs.readFileSync(path.join(dir, 'buh.csv'), 'utf8');
   assert.match(text, /БП-00006335;4;4;Основной склад;0/);
 
-  // Товара нет в CSV — строки БУХ нет.
+  // Товара нет в CSV — количества по учёту нет.
   const other = await session.submit('00002', '1', DocumentType.MOVE);
-  assert.equal(other.buhLine, '');
   assert.equal(other.buhLeft, null);
 
   // Снятие скана с очереди возвращает количество в CSV.
@@ -170,12 +167,11 @@ test('офлайн-скан пишет в CSV и отдаёт «БУХ {buh_left
   assert.equal(session.state().buh.exists, true);
 });
 
-test('сверка выключена — CSV не трогается, buhLine пустая', async () => {
+test('сверка выключена — CSV не трогается', async () => {
   const dir = tmpDir();
   fs.writeFileSync(path.join(dir, 'buh.csv'), SAMPLE);
   const session = await offlineSession(dir, { buhEnabled: false, buhFile: 'buh.csv' });
   const result = await session.submit('2000000000011', '1', DocumentType.MOVE);
   assert.equal(result.error, false);
-  assert.equal(result.buhLine, '');
   assert.equal(fs.readFileSync(path.join(dir, 'buh.csv'), 'utf8'), SAMPLE);
 });

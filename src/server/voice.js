@@ -30,6 +30,9 @@ const MAX_TEXT = 300;
 const VOICE_MODES = Object.freeze(['n', 'd', 'g', 'r']);
 /** Разделитель сегментов одной реплики (воркер произносит их подряд). */
 const SEGMENT_SEPARATOR = '|';
+/** Границы скорости речи: 0.5 — вдвое медленнее, 2.0 — вдвое быстрее. */
+const RATE_MIN = 0.5;
+const RATE_MAX = 2.0;
 /** Сколько последних строк stderr воркера держим для диагностики. */
 const STDERR_TAIL = 6;
 
@@ -42,9 +45,17 @@ function cleanText(text) {
     .slice(0, MAX_TEXT);
 }
 
+/** Скорость речи из настроек: число 0.5…2.0, иначе null (значит «как обычно»). */
+function clampRate(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return null;
+  const clamped = Math.min(RATE_MAX, Math.max(RATE_MIN, number));
+  return Math.round(clamped * 100) / 100;
+}
+
 /**
- * Сегмент фразы → часть строки протокола.
- * @param {string|{mode?: string, text?: string}} segment
+ * Сегмент фразы → часть строки протокола: `g:6408`, `g@1.2:6408`, `n:10`.
+ * @param {string|{mode?: string, text?: string, rate?: number}} segment
  * @returns {string}
  */
 function segmentText(segment) {
@@ -53,6 +64,10 @@ function segmentText(segment) {
     // «|» внутри текста сломал бы разбор — заменяем пробелом.
     const text = cleanText(segment.text).replace(/\|/g, ' ');
     if (!text) return '';
+    const rate = clampRate(segment.rate);
+    // Скорость — на каждый сегмент своя: `g@1.2:6408`. Без пометки — 1.0, и режим n
+    // в этом случае пишется без префикса, как раньше (совместимость протокола).
+    if (rate && Math.abs(rate - 1) > 0.001) return `${mode}@${rate}:${text}`;
     return mode === 'n' ? text : `${mode}:${text}`;
   }
   return cleanText(segment).replace(/\|/g, ' ');
@@ -249,4 +264,7 @@ module.exports = {
   MAX_TEXT,
   SEGMENT_SEPARATOR,
   VOICE_MODES,
+  RATE_MIN,
+  RATE_MAX,
+  clampRate,
 };

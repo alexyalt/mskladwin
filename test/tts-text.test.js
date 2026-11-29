@@ -47,5 +47,22 @@ test('tts_text: чтение групп словами (нужен num2words)', 
   }
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /шестьдесят четыре ноль восемь/);
-  assert.match(result.stdout, /ноль ноль двести тридцать шесть/);
+  // Ведущие нули — числом нулей, а не по одной цифре.
+  assert.match(result.stdout, /два нуля двести тридцать шесть/);
+  assert.match(result.stdout, /три нуля одиннадцать/);
+  assert.match(result.stdout, /два нуля шестьдесят четыре ноль восемь/);
+  assert.doesNotMatch(result.stdout, /ноль ноль ноль/);
+});
+
+test('tts_text: скорость и режим разбираются из строки протокола', (t) => {
+  const result = runPython(['--check-protocol']);
+  if (!result) {
+    t.skip('python недоступен');
+    return;
+  }
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /ok\tg@1\.2:6408\t/);
+  assert.match(result.stdout, /ok\tg@0,9:6408\|n:10\t/);
+  // Скорость за пределами 0.5…2.0 подрезается, а не ломает разбор.
+  assert.match(result.stdout, /ok\tr@3:БРАВО\t/);
 });

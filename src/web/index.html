@@ -55,13 +55,30 @@
 
     <fieldset class="extra">
       <legend>Голосовые подсказки (Silero TTS)</legend>
-      <details class="multi" id="voice-menu">
-        <summary id="voice-summary">выключены</summary>
-        <label class="check"><input type="checkbox" data-voice="code"> Код товара — «шестьдесят четыре ноль восемь»: озвучивается код МойСклад с этикетки</label>
-        <label class="check"><input type="checkbox" data-voice="stock"> Озвучка остатка — остаток на исходном складе после скана</label>
-        <label class="check"><input type="checkbox" data-voice="buh"> Озвучка БУХ — «10 БУХ 8»: остаток на складе и по бухучёту</label>
-        <label class="check"><input type="checkbox" data-voice="mark"> Сверка с БУ по наличию — «БРАВО», «СИГМА», «ОШИБКА БРАВО»</label>
-      </details>
+      <p class="hint" id="voice-order-hint">Порядок озвучки — сверху вниз. Скорость: 1 — обычная, 1.3 — быстрее, 0.8 — медленнее.</p>
+      <div class="voice-list" id="voice-menu">
+        <div class="voice-row">
+          <label class="check"><input type="checkbox" data-voice="code"> Код товара — «шестьдесят четыре ноль восемь»</label>
+          <label class="rate">скорость <input type="number" data-rate="code" min="0.5" max="2" step="0.1" placeholder="1"></label>
+        </div>
+        <div class="voice-row">
+          <label class="check"><input type="checkbox" data-voice="name"> Название товара</label>
+          <label class="rate">символов <input type="number" id="f-voice-name-length" min="0" max="80" step="5" value="30"></label>
+          <label class="rate">скорость <input type="number" data-rate="name" min="0.5" max="2" step="0.1" placeholder="1"></label>
+        </div>
+        <div class="voice-row">
+          <label class="check"><input type="checkbox" data-voice="stock"> Остаток на исходном складе — «10»</label>
+          <label class="rate">скорость <input type="number" data-rate="stock" min="0.5" max="2" step="0.1" placeholder="1"></label>
+        </div>
+        <div class="voice-row">
+          <label class="check"><input type="checkbox" data-voice="buh"> Остаток и БУХ — «10 БУХ 8»</label>
+          <label class="rate">скорость <input type="number" data-rate="buh" min="0.5" max="2" step="0.1" placeholder="1"></label>
+        </div>
+        <div class="voice-row">
+          <label class="check"><input type="checkbox" data-voice="mark"> Сверка с БУ — «БРАВО», «СИГМА», «ОШИБКА БРАВО»</label>
+          <label class="rate">скорость <input type="number" data-rate="mark" min="0.5" max="2" step="0.1" placeholder="1"></label>
+        </div>
+      </div>
       <div class="grid" id="voice-paths">
         <label>Python
           <input id="f-voice-python" type="text" spellcheck="false" placeholder="авто: sileroTTS\python\python.exe или python">
@@ -121,7 +138,6 @@
 
   <div class="result card" id="result" aria-live="polite">
     <div class="result-line" id="result-line"></div>
-    <div class="result-buh" id="result-buh" hidden></div>
     <div class="result-mark" id="result-mark" hidden></div>
     <div class="result-name" id="result-name">Отсканируйте или введите код товара</div>
     <div class="result-code" id="result-code"></div>

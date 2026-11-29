@@ -214,6 +214,8 @@ function createApp(options) {
         if (typeof body[field] === 'string') next[field] = body[field].trim();
       }
       if (Array.isArray(body.voiceScenarios)) next.voiceScenarios = body.voiceScenarios;
+      if (body.voiceNameLength !== undefined) next.voiceNameLength = body.voiceNameLength;
+      if (body.voiceRates !== undefined) next.voiceRates = body.voiceRates;
       settings.save(next);
       if (voice) {
         try {

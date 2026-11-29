@@ -12,18 +12,29 @@
     r:БРАВО                 как есть, без преобразований
     10 БУХ 8                без префикса — режим n (совместимость)
 
+Скорость речи задаётся на сегмент: `g@1.2:6408` — тот же режим, но в 1.2 раза
+быстрее. Без пометки — 1.0. Диапазон ограничен 0.5…2.0, некорректное значение
+игнорируется.
+
 Части фразы разделяются «|» и произносятся подряд, одной репликой:
 
     g:6408|n:10|r:БРАВО     → «шестьдесят четыре ноль восемь, десять, БРАВО»
 
-Разделение на группы (согласовано с заказчиком): режем слева по две цифры;
+Разделение на группы (согласовано с заказчиком): режим слева по две цифры;
 если в конце осталась одна цифра — она приклеивается к предыдущей группе
 и та становится трёхзначной. Группа, начинающаяся с нуля, читается по цифрам,
-иначе — числом. Ведущие нули проговариваются всегда, они несут смысл.
+иначе — числом.
 
+Ведущие нули кода не режутся на пары, а проговариваются числом нулей — иначе
+`00011` звучало бы как «ноль ноль ноль один один» вместо «три нуля одиннадцать»:
+
+    00011     → «три нуля одиннадцать»
+    00422     → 00 422    → «два нуля четыреста двадцать два»
+    006408    → 00 64 08  → «два нуля шестьдесят четыре ноль восемь»
+    006522    → 00 65 22  → «два нуля шестьдесят пять двадцать два»
     6408      → 64 08     → «шестьдесят четыре ноль восемь»
-    00236     → 00 236    → «ноль ноль двести тридцать шесть»
-    01222     → 01 222    → «ноль один двести двадцать два»
+    00236     → 00 236    → «два нуля двести тридцать шесть»
+    01222     → 0 1222    → «ноль двенадцать двадцать два»
     00001235  → 00 00 12 35
     12345     → 12 345
 """
@@ -54,7 +65,9 @@ DIGIT_WORDS = (
 )
 
 NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
-MODE_RE = re.compile(r"^([ndgr]):(.*)$", re.S)
+MODE_RE = re.compile(r"^([ndgr])(?:@(\d{1,3}(?:[.,]\d+)?))?:(.*)$", re.S)
+RATE_MIN = 0.5
+RATE_MAX = 2.0
 NON_DIGIT_RE = re.compile(r"[^0-9]")
 SEGMENT_SEPARATOR = "|"
 
@@ -103,9 +116,39 @@ def read_group(group):
     return _words(digits)
 
 
+def split_leading_zeros(digits):
+    """«00011» → ('000', '11'): ведущие нули отдельно, значимая часть отдельно."""
+    index = 0
+    while index < len(digits) and digits[index] == "0":
+        index += 1
+    return digits[:index], digits[index:]
+
+
+def zero_words(count):
+    """Сколько нулей подряд: 1 → «ноль», 3 → «три нуля», 5 → «пять нулей»."""
+    if count <= 0:
+        return ""
+    if count == 1:
+        return "ноль"
+    tail = "нуля" if count % 10 in (2, 3, 4) and count % 100 not in (12, 13, 14) else "нулей"
+    return f"{_words(count)} {tail}"
+
+
 def read_code(text, size=GROUP_SIZE):
-    """Код по группам: «6408» → «шестьдесят четыре ноль восемь»."""
-    return " ".join(read_group(group) for group in group_code(text, size)).strip()
+    """Код: ведущие нули — числом, остальное — по группам.
+
+    «00011» → «три нуля одиннадцать», «006408» → «два нуля шестьдесят четыре ноль восемь».
+    """
+    digits = digits_only(text)
+    if not digits:
+        return ""
+    zeros, rest = split_leading_zeros(digits)
+    parts = []
+    if zeros:
+        parts.append(zero_words(len(zeros)))
+    if rest:
+        parts.extend(read_group(group) for group in group_code(rest, size))
+    return " ".join(part for part in parts if part).strip()
 
 
 def read_digits(text):
@@ -148,8 +191,19 @@ def render(mode, text):
     return number_to_words_ru(raw)
 
 
+def parse_rate(value):
+    """«1.2» → 1.2; мусор → None; диапазон ограничен 0.5…2.0."""
+    try:
+        rate = float(str(value).replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    if rate != rate:  # NaN
+        return None
+    return max(RATE_MIN, min(RATE_MAX, rate))
+
+
 def parse_line(line):
-    """Строка протокола → [(mode, text), ...]. Пустые части пропускаются."""
+    """Строка протокола → [(mode, text, rate), ...]. Пустые части пропускаются."""
     segments = []
     for chunk in str(line if line is not None else "").split(SEGMENT_SEPARATOR):
         chunk = chunk.strip()
@@ -157,11 +211,11 @@ def parse_line(line):
             continue
         match = MODE_RE.match(chunk)
         if match:
-            body = match.group(2).strip()
+            body = match.group(3).strip()
             if body:
-                segments.append((match.group(1), body))
+                segments.append((match.group(1), body, parse_rate(match.group(2))))
         else:
-            segments.append((DEFAULT_MODE, chunk))
+            segments.append((DEFAULT_MODE, chunk, None))
     return segments
 
 
@@ -198,11 +252,17 @@ def self_check_render():
         return 0
     cases = {
         "6408": "шестьдесят четыре ноль восемь",
-        "00236": "ноль ноль двести тридцать шесть",
-        "01222": "ноль один двести двадцать два",
+        "00236": "два нуля двести тридцать шесть",
+        "01222": "ноль двенадцать двадцать два",
         "08": "ноль восемь",
-        "00": "ноль ноль",
+        "00": "два нуля",
+        "000": "три нуля",
         "236": "двести тридцать шесть",
+        # жалоба заказчика: «00011» звучало как «ноль ноль ноль один один»
+        "00011": "три нуля одиннадцать",
+        "00422": "два нуля четыреста двадцать два",
+        "006408": "два нуля шестьдесят четыре ноль восемь",
+        "006522": "два нуля шестьдесят пять двадцать два",
     }
     failed = 0
     for code, expected in cases.items():
@@ -215,6 +275,27 @@ def self_check_render():
     return 1 if failed else 0
 
 
+def self_check_protocol():
+    """Проверка разбора строки протокола: режим, скорость, текст."""
+    cases = {
+        "g:6408": [("g", "6408", None)],
+        "g@1.2:6408": [("g", "6408", 1.2)],
+        "g@0,9:6408|n:10": [("g", "6408", 0.9), ("n", "10", None)],
+        "r@3:БРАВО": [("r", "БРАВО", 2.0)],
+        "10": [("n", "10", None)],
+        "": [],
+    }
+    failed = 0
+    for line, expected in cases.items():
+        actual = parse_line(line)
+        if actual != expected:
+            failed += 1
+            print(f"ПРОВАЛ\t{line}\t{actual} (ожидалось: {expected})")
+        else:
+            print(f"ok\t{line}\t{actual}")
+    return 1 if failed else 0
+
+
 if __name__ == "__main__":
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         try:
@@ -223,8 +304,11 @@ if __name__ == "__main__":
             pass
     if "--check-groups" in sys.argv[1:]:
         sys.exit(self_check_groups())
+    if "--check-protocol" in sys.argv[1:]:
+        sys.exit(self_check_protocol())
     if "--check" in sys.argv[1:]:
-        sys.exit(self_check_groups() or self_check_render())
+        sys.exit(self_check_groups() or self_check_render() or self_check_protocol())
     for raw in sys.stdin:
-        for mode, text in parse_line(raw):
-            print(f"{mode}\t{render(mode, text)}")
+        for mode, text, rate in parse_line(raw):
+            suffix = f" @{rate}" if rate is not None else ""
+            print(f"{mode}{suffix}\t{render(mode, text)}")

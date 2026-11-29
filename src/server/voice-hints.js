@@ -29,8 +29,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { Voice } = require('./voice');
+const { Voice, clampRate } = require('./voice');
 const { formatQuantity } = require('./format');
+
+/** Сколько символов названия товара произносить по умолчанию. */
+const DEFAULT_NAME_LENGTH = 30;
+/** Верхняя граница названия: длиннее всё равно не дослушают. */
+const NAME_MAX_LENGTH = 80;
 
 /** Число для произнесения: воркер сам переводит цифры в слова, минус проговариваем явно. */
 function spokenNumber(value) {
@@ -41,40 +46,90 @@ function spokenNumber(value) {
 }
 
 /**
- * Сегменты фразы для успешного скана: режим чтения цифр + текст.
- * @param {object} result `session.result` со `code`, `stockLeft`, `buhLeft`, `buhMark`
- * @param {string[]} scenarios включённые сценарии (`code`, `stock`, `buh`, `mark`)
- * @returns {Array<{mode: string, text: string}>}
+ * Сегменты фразы для успешного скана: режим чтения цифр + текст (+ скорость).
+ * @param {object} result `session.result` со `code`, `name`, `stockLeft`, `buhLeft`, `buhMark`
+ * @param {string[]} scenarios включённые сценарии в нужном порядке
+ * @param {{nameLength?: number, rates?: object}} [options] длина названия и скорости по сценариям
+ * @returns {Array<{mode: string, text: string, rate?: number}>}
  */
-function buildSegments(result, scenarios) {
+function buildSegments(result, scenarios, options = {}) {
   if (!result || result.kind !== 'success' || result.error) return [];
   const list = Array.isArray(scenarios) ? scenarios : [];
+  const rates = options && options.rates && typeof options.rates === 'object' ? options.rates : {};
+  const nameLength = nameLengthOf(options && options.nameLength);
   const segments = [];
-  const stock = spokenNumber(result.stockLeft);
-  const hasBuh =
-    result.buhLeft !== null && result.buhLeft !== undefined && Number.isFinite(Number(result.buhLeft));
-
-  // Код товара МойСклад — тот, что напечатан на этикетке; читается по группам.
-  if (list.includes('code')) {
-    const digits = String(result.code == null ? '' : result.code).replace(/[^0-9]/g, '');
-    if (digits) segments.push({ mode: 'g', text: digits });
-  }
-  // «10 БУХ 8» — количество по учёту; если его в таблице нет, остаётся просто остаток.
-  if (list.includes('buh') && hasBuh && stock) {
-    segments.push({ mode: 'n', text: `${stock} БУХ ${spokenNumber(result.buhLeft)}` });
-  } else if (list.includes('stock') && stock) {
-    segments.push({ mode: 'n', text: stock });
-  }
-  // Маркер сверки по наличию: БРАВО / СИГМА / ОШИБКА БРАВО.
-  if (list.includes('mark') && result.buhMark) {
-    segments.push({ mode: 'r', text: String(result.buhMark) });
+  // Порядок ровно такой, как в настройках: подсказку настраивают под свой порядок работы.
+  // «10 БУХ 8» содержит остаток, поэтому при включённом БУХ отдельный остаток не звучит.
+  // Считаем сегмент БУХ заранее: если данных по учёту нет, остаток всё равно произносится.
+  const buhSegment = list.includes('buh') ? segmentFor('buh', result, nameLength) : null;
+  for (const scenario of list) {
+    if (scenario === 'stock' && buhSegment) continue;
+    const segment = scenario === 'buh' ? buhSegment : segmentFor(scenario, result, nameLength);
+    if (!segment) continue;
+    const rate = clampRate(rates[scenario]);
+    segments.push(rate && Math.abs(rate - 1) > 0.001 ? { ...segment, rate } : segment);
   }
   return segments;
 }
 
+/** Один сценарий → один сегмент (или ничего, если данных нет). */
+function segmentFor(scenario, result, nameLength) {
+  // Код товара МойСклад — тот, что напечатан на этикетке; читается по группам цифр.
+  if (scenario === 'code') {
+    const digits = String(result.code == null ? '' : result.code).replace(/[^0-9]/g, '');
+    return digits ? { mode: 'g', text: digits } : null;
+  }
+  // Название — только первые N символов: полное название на слух не воспринимается.
+  if (scenario === 'name') {
+    const text = namePart(result.name, nameLength);
+    return text ? { mode: 'r', text } : null;
+  }
+  if (scenario === 'stock') {
+    const stock = spokenNumber(result.stockLeft);
+    return stock ? { mode: 'n', text: stock } : null;
+  }
+  // «10 БУХ 8» — остаток и количество по учёту; без данных по учёту молчим и уступаем остатку.
+  if (scenario === 'buh') {
+    const stock = spokenNumber(result.stockLeft);
+    const hasBuh = result.buhLeft !== null && result.buhLeft !== undefined && Number.isFinite(Number(result.buhLeft));
+    if (!stock || !hasBuh) return null;
+    return { mode: 'n', text: `${stock} БУХ ${spokenNumber(result.buhLeft)}` };
+  }
+  // Маркер сверки по наличию: БРАВО / СИГМА / ОШИБКА БРАВО.
+  if (scenario === 'mark') {
+    return result.buhMark ? { mode: 'r', text: String(result.buhMark) } : null;
+  }
+  return null;
+}
+
+/** Длина названия из настроек: 0 — не произносить, иначе 1…80 символов. */
+function nameLengthOf(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return DEFAULT_NAME_LENGTH;
+  return Math.max(0, Math.min(NAME_MAX_LENGTH, Math.trunc(number)));
+}
+
+/** Первые N символов названия; слово посреди не рвём, если можно отрезать по пробелу. */
+function namePart(name, length) {
+  const text = String(name == null ? '' : name)
+    .replace(/\s+/g, ' ')
+    .trim();
+  const limit = nameLengthOf(length);
+  if (!text || !limit) return '';
+  if (text.length <= limit) return text;
+  const cut = text.slice(0, limit);
+  const rest = text.slice(limit);
+  // Если обрез пришёлся на середину слова — отступаем к последнему пробелу.
+  if (/^[^\s]/.test(rest)) {
+    const space = cut.lastIndexOf(' ');
+    if (space > 0) return cut.slice(0, space).trim();
+  }
+  return cut.trim();
+}
+
 /** Тот же набор, но текстом — для экрана и для отладочных тестов. */
-function buildSpeech(result, scenarios) {
-  return buildSegments(result, scenarios)
+function buildSpeech(result, scenarios, options = {}) {
+  return buildSegments(result, scenarios, options)
     .map((segment) => segment.text)
     .join(' ');
 }
@@ -117,6 +172,7 @@ class VoiceHints {
     this.exists = options.exists || ((file) => fs.existsSync(file));
     this.voice = options.voice || new Voice({ scriptPath: options.scriptPath || defaultScriptPath(), exists: this.exists });
     this.scenarios = [];
+    this.phraseOptions = { nameLength: DEFAULT_NAME_LENGTH, rates: {} };
     this.config = { python: '', model: '', speaker: '' };
     this.signature = '';
   }
@@ -135,6 +191,12 @@ class VoiceHints {
    */
   apply(settings) {
     this.scenarios = Array.isArray(settings.voiceScenarios) ? settings.voiceScenarios.slice() : [];
+    // Длина названия и скорости не требуют перезапуска воркера: они уходят в протокол
+    // вместе с каждой фразой, поэтому применяются сразу же.
+    this.phraseOptions = {
+      nameLength: settings.voiceNameLength,
+      rates: settings.voiceRates && typeof settings.voiceRates === 'object' ? { ...settings.voiceRates } : {},
+    };
     const enabled = this.scenarios.length > 0;
     const config = this.configFor(settings);
     const signature = enabled ? JSON.stringify(config) : '';
@@ -155,12 +217,12 @@ class VoiceHints {
 
   /** Фраза для результата скана с учётом включённых сценариев. */
   speechFor(result) {
-    return this.enabled ? buildSpeech(result, this.scenarios) : '';
+    return this.enabled ? buildSpeech(result, this.scenarios, this.phraseOptions) : '';
   }
 
   /** Сегменты фразы: режим чтения цифр + текст (см. `buildSegments`). */
   segmentsFor(result) {
-    return this.enabled ? buildSegments(result, this.scenarios) : [];
+    return this.enabled ? buildSegments(result, this.scenarios, this.phraseOptions) : [];
   }
 
   /** @param {string|Array<{mode: string, text: string}>} input */
@@ -182,6 +244,9 @@ module.exports = {
   VoiceHints,
   buildSpeech,
   buildSegments,
+  namePart,
+  nameLengthOf,
+  DEFAULT_NAME_LENGTH,
   spokenNumber,
   findPython,
   resolveFrom,
