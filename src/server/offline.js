@@ -29,6 +29,8 @@ function emptySnapshot() {
     moveId: '',
     moveName: '',
     savedAt: 0,
+    // Дата документа перемещения, на которую взяты остатки (`ГГГГ-ММ-ДД чч:мм:сс`).
+    stockMoment: '',
     sourceName: '',
     targetName: '',
     sourceCount: 0,
@@ -79,6 +81,7 @@ function normalizeSnapshot(raw) {
     moveId: String(raw.moveId || ''),
     moveName: String(raw.moveName || ''),
     savedAt: Number(raw.savedAt) || 0,
+    stockMoment: String(raw.stockMoment || ''),
     sourceName: String(raw.sourceName || ''),
     targetName: String(raw.targetName || ''),
     items,

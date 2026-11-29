@@ -162,17 +162,28 @@ function createApp(options) {
       return session.state();
     },
     'POST /api/scan': async (body) => {
+      // Новый код обрывает звучащую фразу сразу, не дожидаясь ответа: старое название
+      // не должно договариваться поверх новой подсказки.
+      if (voice) voice.cancel();
       const result = await session.submit(body.code, body.quantity, body.docType);
       const state = session.state();
       // Готовая фраза для озвучки; интерфейс отдаёт её в /api/voice/say после звука успеха.
+      // `speech` — текст для экрана, `speechSegments` — он же с режимом чтения цифр
+      // (код товара читается по группам, количество — числом).
       state.speech = voice && result ? voice.speechFor(result) : '';
+      state.speechSegments = voice && result ? voice.segmentsFor(result) : [];
       return state;
     },
     'POST /api/voice/say': (body) => {
+      // Интерфейс присылает либо готовые сегменты (с режимом чтения цифр), либо текст.
       const text = String(body.text || '').trim();
-      const spoken = voice && text ? voice.say(text) : false;
+      const segments = Array.isArray(body.segments) ? body.segments : [];
+      const input = segments.length ? segments : text;
+      const spoken = voice && input ? voice.say(input) : false;
       return { spoken, voice: voiceStatus() };
     },
+    // Ручная остановка озвучки: тем же путём интерфейс гасит фразу, начатую до скана.
+    'POST /api/voice/stop': () => ({ cancelled: voice ? voice.cancel() : false, voice: voiceStatus() }),
     'GET /api/voice': () => voiceStatus(),
     'POST /api/buh/check': () => session.buhStatus(settings.load()),
     'POST /api/remove': async (body) => {
@@ -208,6 +219,11 @@ function createApp(options) {
         if (typeof body[field] === 'string') next[field] = body[field].trim();
       }
       if (Array.isArray(body.voiceScenarios)) next.voiceScenarios = body.voiceScenarios;
+      if (body.voiceNameLength !== undefined) next.voiceNameLength = body.voiceNameLength;
+      if (body.voiceRates !== undefined) next.voiceRates = body.voiceRates;
+      if (body.voiceOrder !== undefined) next.voiceOrder = body.voiceOrder;
+      if (body.voiceSpeakers !== undefined) next.voiceSpeakers = body.voiceSpeakers;
+      if (body.markTexts !== undefined) next.markTexts = body.markTexts;
       settings.save(next);
       if (voice) {
         try {

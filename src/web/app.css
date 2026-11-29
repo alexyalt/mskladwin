@@ -70,9 +70,11 @@ body.offline .switch span { color: var(--offline); font-weight: 600; }
 
 .result { min-height: 128px; position: relative; }
 .result-line { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; min-height: 34px; }
-.result-buh { font-size: 26px; font-weight: 700; color: #6a1b9a; margin-top: 2px; font-variant-numeric: tabular-nums; }
-.result-buh.zero { color: #2e7d32; }
-.result-buh.minus { color: var(--error); }
+/* Сверка с БУ по наличию: зелёный — совпало, жёлтый — нет артикула, красный — кода нет в БУ. */
+.result-mark { font-size: 20px; font-weight: 700; letter-spacing: 0.04em; margin-top: 2px; }
+.result-mark.ok { color: #2e7d32; }
+.result-mark.warn { color: #ef6c00; }
+.result-mark.error { color: var(--error); }
 .result-name { font-size: 18px; margin-top: 4px; white-space: pre-line; }
 .result-code { color: var(--muted); margin-top: 4px; white-space: pre-line; }
 .result.error .result-name, .result.error .result-code { color: var(--error); }
@@ -117,7 +119,21 @@ dialog h2 { font-size: 16px; margin-top: 0; }
 /* Сверка с БУ и голосовые подсказки на экране настроек */
 fieldset.extra { border: 1px solid var(--line); border-radius: 6px; margin: 12px 0 0; padding: 8px 12px 10px; }
 fieldset.extra legend { padding: 0 6px; color: var(--muted); font-size: 13px; }
-details.multi { border: 1px solid var(--line); border-radius: 4px; padding: 6px 10px; max-width: 560px; }
-details.multi summary { cursor: pointer; }
-details.multi[open] summary { margin-bottom: 6px; }
+/* Каждый пункт озвучки — сворачиваемый блок: в строке только имя и текущие настройки,
+   порядок, скорость и голос открываются стрелкой. */
+.voice-list { display: flex; flex-direction: column; gap: 6px; max-width: 640px; }
+.voice-item { border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px 6px; }
+.voice-item > summary { display: flex; align-items: baseline; gap: 10px; cursor: pointer; padding: 2px 0; font-size: 14px; }
+.voice-item > summary::marker { color: var(--muted); }
+.voice-item .voice-name { flex: 1 1 auto; }
+.voice-item .voice-name small { color: var(--muted); font-size: 12px; }
+.voice-tags { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.voice-item[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 6px; padding-bottom: 6px; }
+/* Поля пункта — сетка равных колонок: скорость и голос не переносятся на новую строку
+   поодиночке, а встают ровными столбцами и на узком экране просто сжимаются. */
+.voice-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 14px; align-items: center; }
+.voice-fields label.check { grid-column: 1 / -1; margin-top: 0; }
+.voice-fields select { padding: 2px 4px; max-width: 100%; }
+label.rate { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 6px; margin-top: 0; font-size: 13px; color: var(--muted); }
+label.rate input { width: 64px; padding: 2px 4px; }
 .hint.error { color: var(--error); }

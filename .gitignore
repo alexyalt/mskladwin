@@ -8,3 +8,7 @@ data/
 # локальные журналы
 *.log
 npm-debug.log*
+
+# python-артефакты (воркер озвучки)
+__pycache__/
+*.pyc

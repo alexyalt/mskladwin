@@ -18,6 +18,7 @@ const { DocumentType, DOC, LIMITS, M } = require('./model');
 const { ApiError, createClient } = require('./moysklad');
 const { DocumentRepository } = require('./documents');
 const offline = require('./offline');
+const { presenceKind, markText } = require('./buh-check');
 const { JsonFile } = require('./store');
 const { Journal } = require('./journal');
 const { formatQuantity, withUom, parseQuantity, formatTime } = require('./format');
@@ -69,8 +70,10 @@ class OfflineStore {
   }
 
   save(snapshot) {
-    const { items, pending, moveId, moveName, savedAt, sourceName, targetName } = snapshot;
-    this._patch({ snapshot: { moveId, moveName, savedAt, sourceName, targetName, items, pending } });
+    const { items, pending, moveId, moveName, savedAt, stockMoment, sourceName, targetName } = snapshot;
+    this._patch({
+      snapshot: { moveId, moveName, savedAt, stockMoment, sourceName, targetName, items, pending },
+    });
   }
 
   /** Убирает остатки, но не очередь: неотправленные позиции терять нельзя. */
@@ -209,6 +212,30 @@ class Session {
       console.error('[buh]', error.message);
       return null;
     }
+  }
+
+  /**
+   * Маркер сверки по наличию: код исхода (`match` / `noArticle` / `orphan` / '') и его текст
+   * из настроек (`markTexts`, по умолчанию БРАВО / СИГМА / ОШИБКА БРАВО).
+   * Код нужен интерфейсу для покраски: текст маркера настраиваемый, сравнивать его нельзя.
+   * Ошибки таблицы не мешают сканированию.
+   */
+  buhMarkOf(added) {
+    const settings = this.settings.load();
+    const book = this.buh(settings);
+    if (!book) return { kind: '', text: '' };
+    try {
+      const kind = presenceKind(added.productArticle, (code) => book.has(code));
+      return { kind, text: markText(kind, settings.markTexts) };
+    } catch (error) {
+      console.error('[buh]', error.message);
+      return { kind: '', text: '' };
+    }
+  }
+
+  /** Только текст маркера — для отладочных тестов и старых вызовов. */
+  buhMark(added) {
+    return this.buhMarkOf(added).text;
   }
 
   /** Снятие офлайн-скана с очереди возвращает количество в таблицу БУ (склады не трогаем). */
@@ -389,6 +416,7 @@ class Session {
       docType: type,
       productName: item.name,
       productCode: item.code,
+      productArticle: item.article || '',
       productHref: item.href,
       quantity,
       uom: item.uom,
@@ -400,6 +428,7 @@ class Session {
 
   onAdded(added) {
     this.recordScan(added);
+    const buhMarkInfo = this.buhMarkOf(added);
     this.result = {
       kind: 'success',
       docType: added.docType,
@@ -407,9 +436,13 @@ class Session {
       code: added.productCode,
       codeLine: `код: ${added.productCode}`,
       line: resultLine(added),
-      // «БУХ {buh_left}» — выводится после строки результата, только если код найден в CSV.
-      buhLine: added.buh ? `БУХ ${formatQuantity(added.buh.left)}` : '',
-      buhLeft: added.buh ? added.buh.left : null,
+      // Количество по учёту в фразе больше не звучит (сценария «БУХ» нет): на экране хватает
+      // остатка склада и маркера сверки (`markLine`). Поле оставлено для совместимости.
+      buhLeft: added.buh && Number.isFinite(added.buh.left) ? added.buh.left : null,
+      // Сверка с БУ по наличию: текст маркера из настроек + код исхода для покраски.
+      buhMark: buhMarkInfo.text,
+      buhMarkKind: buhMarkInfo.kind,
+      markLine: buhMarkInfo.text,
       // Остаток на исходном складе после операции — для голосовой подсказки.
       stockLeft: Number.isFinite(added.sourceAfter) ? added.sourceAfter : null,
       offline: this.offline,
@@ -649,10 +682,13 @@ class Session {
 
   summaryLines() {
     const live = offline.effective(this.snapshot);
-    return [
+    const lines = [
       M.offlineSummary(live.sourceName, live.sourceCount, formatQuantity(live.sourceTotal)),
       M.offlineSummary(live.targetName, live.targetCount, formatQuantity(live.targetTotal)),
     ];
+    const moment = formatMoment(this.snapshot.stockMoment);
+    if (moment) lines.push(M.offlineStockMoment(moment));
+    return lines;
   }
 
   applyOffline(on) {
@@ -744,6 +780,12 @@ class Session {
 
 function hasData(snapshot) {
   return Boolean(snapshot && snapshot.moveId && snapshot.savedAt > 0);
+}
+
+/** `ГГГГ-ММ-ДД чч:мм:сс` → `ДД.ММ.ГГГГ чч:мм`; пусто, если дата не задана. */
+function formatMoment(moment) {
+  const match = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})/.exec(String(moment || ''));
+  return match ? `${match[3]}.${match[2]}.${match[1]} ${match[4]}` : '';
 }
 
 function str(value, fallback) {

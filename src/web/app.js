@@ -162,14 +162,134 @@
     voiceBoxes().forEach(function (box) {
       box.checked = scenarios.indexOf(box.getAttribute('data-voice')) >= 0;
     });
+    var rates = settings.voiceRates || {};
+    rateInputs().forEach(function (input) {
+      var rate = rates[input.getAttribute('data-rate')];
+      input.value = rate ? String(rate) : '';
+    });
+    var order = settings.voiceOrder || {};
+    orderInputs().forEach(function (input) {
+      var value = order[input.getAttribute('data-order')];
+      input.value = value ? String(value) : '';
+    });
+    var speakers = settings.voiceSpeakers || {};
+    speakerInputs().forEach(function (select) {
+      select.value = speakers[select.getAttribute('data-speaker')] || '';
+    });
+    var markTexts = settings.markTexts || {};
+    $('f-mark-match').value = markTexts.match || '';
+    $('f-mark-noarticle').value = markTexts.noArticle || '';
+    $('f-mark-orphan').value = markTexts.orphan || '';
+    $('f-voice-name-length').value = settings.voiceNameLength == null ? 30 : settings.voiceNameLength;
     $('f-voice-python').value = settings.voicePython || '';
     $('f-voice-model').value = settings.voiceModel || '';
     $('f-voice-speaker').value = settings.voiceSpeaker || '';
     updateExtras();
   }
 
+  /** Короткая подпись голоса для свёрнутой строки: "aidar - мужской". */
+  function speakerLabel(value) {
+    for (var i = 0; i < VOICE_SPEAKERS.length; i += 1) {
+      if (VOICE_SPEAKERS[i].value === value) return VOICE_SPEAKERS[i].label;
+    }
+    return value;
+  }
+
+  /** Подписи пунктов меню озвучки — те же имена, что в свёрнутом виде. */
+  var VOICE_LABELS = {
+    code: 'Код товара',
+    name: 'Название',
+    stock: 'Остаток',
+    mark: 'Сверка с БУ',
+  };
+
+  /**
+   * Голоса Silero для меню настроек: тот же список, что VOICE_SPEAKERS на сервере
+   * (`src/server/voice-scenarios.js`). Пустое значение — общий голос воркера.
+   */
+  var VOICE_SPEAKERS = [
+    { value: '', label: 'как в воркере (baya)' },
+    { value: 'baya', label: 'baya — женский' },
+    { value: 'aidar', label: 'aidar — мужской' },
+    { value: 'kseniya', label: 'kseniya — женский' },
+    { value: 'xenia', label: 'xenia — женский' },
+    { value: 'eugene', label: 'eugene — мужской' },
+  ];
+
   function voiceBoxes() {
     return Array.prototype.slice.call(document.querySelectorAll('#voice-menu input[data-voice]'));
+  }
+
+  /** Поля голоса: по одному на пункт озвучки, пустое значение — голос воркера. */
+  function speakerInputs() {
+    return Array.prototype.slice.call(document.querySelectorAll('#voice-menu select[data-speaker]'));
+  }
+
+  /** Заполняет выпадающие списки голосов — один раз при запуске. */
+  function fillSpeakerOptions() {
+    speakerInputs().forEach(function (select) {
+      VOICE_SPEAKERS.forEach(function (item) {
+        var option = document.createElement('option');
+        option.value = item.value;
+        option.textContent = item.label;
+        select.appendChild(option);
+      });
+    });
+  }
+
+  /** Выбранные голоса: {name: 'aidar'}. Пустой выбор не отправляем — это голос воркера. */
+  function selectedSpeakers() {
+    var speakers = {};
+    speakerInputs().forEach(function (select) {
+      var value = select.value;
+      if (value) speakers[select.getAttribute('data-speaker')] = value;
+    });
+    return speakers;
+  }
+
+  /** Поля скорости: по одному на сценарий, пустое — обычная скорость. */
+  function rateInputs() {
+    return Array.prototype.slice.call(document.querySelectorAll('#voice-menu input[data-rate]'));
+  }
+
+  /**
+   * Поля порядка: по одному на сценарий. Номер, а не перетаскивание строк — так порядок
+   * не сбивается, когда пункт включают/выключают, и его видно в файле настроек.
+   */
+  function orderInputs() {
+    return Array.prototype.slice.call(document.querySelectorAll('#voice-menu input[data-order]'));
+  }
+
+  /** Номера порядка из полей: целые 1…99, пустое поле — значение по умолчанию. */
+  function selectedOrder() {
+    var order = {};
+    orderInputs().forEach(function (input) {
+      var value = parseInt(input.value, 10);
+      if (!isFinite(value)) return;
+      order[input.getAttribute('data-order')] = Math.min(99, Math.max(1, value));
+    });
+    return order;
+  }
+
+  /** Свои тексты маркеров: пустое поле не отправляем — сервер подставит значение по умолчанию. */
+  function selectedMarkTexts() {
+    return {
+      match: $('f-mark-match').value,
+      noArticle: $('f-mark-noarticle').value,
+      orphan: $('f-mark-orphan').value,
+    };
+  }
+
+  /** Скорости из полей: 0.5…2.0, 1.0 не сохраняем (это «как обычно»). */
+  function selectedRates() {
+    var rates = {};
+    rateInputs().forEach(function (input) {
+      var value = parseFloat(String(input.value).replace(',', '.'));
+      if (!isFinite(value) || value <= 0) return;
+      var clamped = Math.min(2, Math.max(0.5, Math.round(value * 100) / 100));
+      if (Math.abs(clamped - 1) > 0.001) rates[input.getAttribute('data-rate')] = clamped;
+    });
+    return rates;
   }
 
   function selectedScenarios() {
@@ -190,10 +310,27 @@
         return box.checked;
       })
       .map(function (box) {
-        return box.getAttribute('data-voice') === 'buh' ? 'Озвучка БУХ' : 'Озвучка остатка';
+        return VOICE_LABELS[box.getAttribute('data-voice')] || box.getAttribute('data-voice');
       });
-    $('voice-summary').textContent = names.length ? names.join(', ') : 'выключены';
     $('voice-paths').hidden = names.length === 0;
+    // В свёрнутой строке видно, что включено и с какими настройками — раскрывать не нужно.
+    Array.prototype.forEach.call(document.querySelectorAll('#voice-menu details.voice-item'), function (details) {
+      var box = details.querySelector('input[data-voice]');
+      var tag = details.querySelector('[data-tags]');
+      if (!tag) return;
+      if (!box || !box.checked) {
+        tag.textContent = 'выкл';
+        return;
+      }
+      var parts = [];
+      var order = details.querySelector('input[data-order]');
+      if (order && order.value) parts.push('порядок ' + order.value);
+      var rate = details.querySelector('input[data-rate]');
+      parts.push('скорость ' + (rate && rate.value ? rate.value : '1'));
+      var speaker = details.querySelector('select[data-speaker]');
+      if (speaker && speaker.value) parts.push(speakerLabel(speaker.value));
+      tag.textContent = parts.join(' · ');
+    });
   }
 
   /** Статус файла сверки и голосового воркера под соответствующими блоками. */
@@ -230,6 +367,11 @@
       buhEnabled: $('f-buh').checked,
       buhFile: $('f-buh-file').value,
       voiceScenarios: selectedScenarios(),
+      voiceNameLength: parseInt($('f-voice-name-length').value, 10) || 0,
+      voiceRates: selectedRates(),
+      voiceOrder: selectedOrder(),
+      voiceSpeakers: selectedSpeakers(),
+      markTexts: selectedMarkTexts(),
       voicePython: $('f-voice-python').value,
       voiceModel: $('f-voice-model').value,
       voiceSpeaker: $('f-voice-speaker').value,
@@ -316,11 +458,16 @@
     result = result || { kind: 'idle' };
     var box = $('result');
     box.classList.toggle('error', result.error === true);
-    var buhEl = $('result-buh');
-    buhEl.hidden = !(result.kind === 'success' && result.buhLine);
-    buhEl.textContent = result.kind === 'success' ? result.buhLine || '' : '';
-    buhEl.classList.toggle('zero', result.buhLeft === 0);
-    buhEl.classList.toggle('minus', typeof result.buhLeft === 'number' && result.buhLeft < 0);
+    // Сверка с БУ по наличию: текст маркера настраиваемый, поэтому красим по коду исхода
+    // (`buhMarkKind`), а не по сравнению строк.
+    var markEl = $('result-mark');
+    var mark = result.kind === 'success' ? result.markLine || '' : '';
+    var markKind = result.kind === 'success' ? result.buhMarkKind || '' : '';
+    markEl.hidden = !mark;
+    markEl.textContent = mark;
+    markEl.classList.toggle('error', markKind === 'orphan');
+    markEl.classList.toggle('warn', markKind === 'noArticle');
+    markEl.classList.toggle('ok', markKind === 'match');
     if (result.kind === 'success') {
       $('result-line').textContent = result.line;
       $('result-name').textContent = result.name;
@@ -398,7 +545,7 @@
             highlight(error ? 'error' : next.result && next.result.neutral ? 'none' : 'success');
           }
           beep(error ? 'error' : 'success');
-          if (!error && next.speech) speakAfterBeep(next.speech);
+          if (!error && next.speech) speakAfterBeep(next.speech, next.speechSegments);
         } else if (inflight === 0) {
           highlight('none');
         }
@@ -421,10 +568,32 @@
       });
   }
 
+  /** Отложенная реплика: таймер помним, чтобы новый скан мог её снять. */
+  var speakTimer = null;
+
+  /**
+   * Оборвать озвучку: снимает отложенную фразу и просит воркер замолчать.
+   * Нужно, когда новый код отсканирован, а озвучивать по нему нечего —
+   * иначе старое название договаривается до конца.
+   */
+  function stopSpeech() {
+    if (speakTimer) {
+      clearTimeout(speakTimer);
+      speakTimer = null;
+    }
+    api('POST', '/api/voice/stop', {}).catch(function () {
+      /* голос не обязателен */
+    });
+  }
+
   /** Голосовая подсказка — после сигнала успеха (≈0,2 с), чтобы не наложиться на него. */
-  function speakAfterBeep(text) {
-    setTimeout(function () {
-      api('POST', '/api/voice/say', { text: text }).catch(function () {
+  function speakAfterBeep(text, segments) {
+    // Новая реплика обрывает предыдущую — это делает воркер по новой строке.
+    if (speakTimer) clearTimeout(speakTimer);
+    speakTimer = setTimeout(function () {
+      speakTimer = null;
+      var body = segments && segments.length ? { text: text, segments: segments } : { text: text };
+      api('POST', '/api/voice/say', body).catch(function () {
         /* голос не обязателен */
       });
     }, 200);
@@ -432,6 +601,8 @@
 
   function submit(code, quantity) {
     if (!state || !state.started) return;
+    // Скан или ручной ввод кода — сразу гасим предыдущую фразу, не дожидаясь ответа сервера.
+    stopSpeech();
     beep('scan');
     // Документ фиксируется в момент ввода: позиция уйдёт туда, куда её сканировали,
     // даже если она ещё в очереди, а документ уже переключили.
@@ -614,8 +785,23 @@
     $('f-voice-python').addEventListener('change', saveExtras);
     $('f-voice-model').addEventListener('change', saveExtras);
     $('f-voice-speaker').addEventListener('change', saveExtras);
+    $('f-voice-name-length').addEventListener('change', saveExtras);
     voiceBoxes().forEach(function (box) {
       box.addEventListener('change', saveExtras);
+    });
+    // Порядок, скорость и тексты маркеров сохраняем сразу: их меняют по одному полю,
+    // и потерять набранное из-за незакрытой формы неудобно.
+    orderInputs().forEach(function (input) {
+      input.addEventListener('change', saveExtras);
+    });
+    rateInputs().forEach(function (input) {
+      input.addEventListener('change', saveExtras);
+    });
+    speakerInputs().forEach(function (select) {
+      select.addEventListener('change', saveExtras);
+    });
+    ['f-mark-match', 'f-mark-noarticle', 'f-mark-orphan'].forEach(function (id) {
+      $(id).addEventListener('change', saveExtras);
     });
     $('open-labels').addEventListener('click', function () {
       api('POST', '/api/settings', settingsPayload()).then(function () {
@@ -702,6 +888,7 @@
   }
 
   function init() {
+    fillSpeakerOptions();
     bind();
     Promise.all([api('GET', '/api/info'), api('GET', '/api/state')])
       .then(function (results) {

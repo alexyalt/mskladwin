@@ -11,6 +11,19 @@
  */
 
 const { JsonFile } = require('./store');
+const { VOICE_SCENARIOS, VOICE_SPEAKERS, DEFAULT_ORDER, ORDER_STEP, ORDER_MIN, ORDER_MAX } = require('./voice-scenarios');
+// Тексты маркеров по умолчанию — из сверки, чтобы подсказка и настройки не разошлись.
+const { MARKS: MARK_TEXTS } = require('./buh-check');
+
+/** Длина названия товара по умолчанию и её границы. */
+const DEFAULT_NAME_LENGTH = 30;
+const NAME_LENGTH_MAX = 80;
+/** Границы скорости речи: 0.5 — вдвое медленнее, 2.0 — вдвое быстрее. */
+const RATE_MIN = 0.5;
+const RATE_MAX = 2.0;
+/** Длина своего текста маркера: дальше не прочитать ни на экране, ни на бегу. */
+const MARK_TEXT_MAX = 60;
+/** Тексты маркеров сверки по умолчанию (`MARKS`), в настройках их можно заменить своими. */
 
 const DEFAULTS = Object.freeze({
   login: '',
@@ -26,13 +39,20 @@ const DEFAULTS = Object.freeze({
   buhFile: '',
   // Голосовые подсказки: набор включённых сценариев из VOICE_SCENARIOS.
   voiceScenarios: [],
+  // Сколько символов названия товара произносить (0 — не произносить вовсе).
+  voiceNameLength: DEFAULT_NAME_LENGTH,
+  // Скорость речи по сценариям: {code: 1.2}. Нет ключа — обычная скорость.
+  voiceRates: {},
+  // Порядок озвучки: номер на сценарий, меньше — раньше. Пусто — порядок списка сценариев.
+  voiceOrder: {},
+  // Голос на сценарий: {name: 'aidar'}. Пусто — голос воркера (voiceSpeaker).
+  voiceSpeakers: {},
+  // Свои тексты маркеров сверки вместо БРАВО / СИГМА / ОШИБКА БРАВО.
+  markTexts: { ...MARK_TEXTS },
   voicePython: '',
   voiceModel: '',
   voiceSpeaker: '',
 });
-
-/** Сценарии озвучки. Порядок задаёт порядок пунктов в меню настроек. */
-const VOICE_SCENARIOS = Object.freeze(['buh', 'stock']);
 
 /** Строковые поля, которые переносятся из файла настроек как есть. */
 const STRING_FIELDS = Object.freeze([
@@ -58,6 +78,81 @@ function sanitizeScenarios(value) {
   return result;
 }
 
+/** Длина названия: 0…80 символов, дробное и мусор — к целому в границах. */
+function sanitizeNameLength(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return DEFAULT_NAME_LENGTH;
+  return Math.max(0, Math.min(NAME_LENGTH_MAX, Math.trunc(number)));
+}
+
+/** Скорости по сценариям: только известные ключи и только 0.5…2.0. */
+function sanitizeRates(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const result = {};
+  for (const name of VOICE_SCENARIOS) {
+    const number = Number(value[name]);
+    if (!Number.isFinite(number) || number <= 0) continue;
+    const rate = Math.round(Math.min(RATE_MAX, Math.max(RATE_MIN, number)) * 100) / 100;
+    // 1.0 — это отсутствие настройки, не захламляем файл.
+    if (Math.abs(rate - 1) > 0.001) result[name] = rate;
+  }
+  return result;
+}
+
+/**
+ * Порядок озвучки: {code: 10, mark: 5}. Только известные сценарии и целые ORDER_MIN…ORDER_MAX;
+ * мусор выбрасываем — сборка фразы всё равно переживёт пропущенный ключ.
+ */
+function sanitizeOrder(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const order = {};
+  for (const name of VOICE_SCENARIOS) {
+    const number = Number(value[name]);
+    if (!Number.isFinite(number)) continue;
+    order[name] = Math.max(ORDER_MIN, Math.min(ORDER_MAX, Math.trunc(number)));
+  }
+  return order;
+}
+
+/**
+ * Голоса по сценариям: только известные спикеры Silero, только известные сценарии.
+ * Пустое имя — «как в воркере», такой ключ не храним, чтобы файл не пух.
+ */
+function sanitizeSpeakers(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const speakers = {};
+  for (const name of VOICE_SCENARIOS) {
+    const speaker = String(value[name] == null ? '' : value[name]).trim();
+    if (VOICE_SPEAKERS.includes(speaker) && speaker) speakers[name] = speaker;
+  }
+  return speakers;
+}
+
+/**
+ * Порядок по умолчанию: номера 10/20/30/40, но включённые сценарии нумеруются по своей
+ * позиции в списке — так настройки без `voiceOrder` звучат ровно как раньше, до появления номеров.
+ */
+function orderFromScenarios(scenarios) {
+  const order = { ...DEFAULT_ORDER };
+  (Array.isArray(scenarios) ? scenarios : []).forEach((name, index) => {
+    if (VOICE_SCENARIOS.includes(name)) order[name] = (index + 1) * ORDER_STEP;
+  });
+  return order;
+}
+
+/** Тексты маркеров: пустое поле — значение по умолчанию, длиннее MARK_TEXT_MAX — обрезаем. */
+function sanitizeMarkTexts(value) {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const texts = {};
+  for (const name of Object.keys(MARK_TEXTS)) {
+    const raw = String(source[name] == null ? '' : source[name])
+      .replace(/\s+/g, ' ')
+      .trim();
+    texts[name] = raw ? raw.slice(0, MARK_TEXT_MAX) : MARK_TEXTS[name];
+  }
+  return texts;
+}
+
 class SettingsStore {
   /**
    * @param {string} filePath путь к settings.json
@@ -78,6 +173,12 @@ class SettingsStore {
     settings.offlineMode = raw.offlineMode === true;
     settings.buhEnabled = raw.buhEnabled === true;
     settings.voiceScenarios = sanitizeScenarios(raw.voiceScenarios);
+    settings.voiceNameLength = sanitizeNameLength(raw.voiceNameLength);
+    settings.voiceRates = sanitizeRates(raw.voiceRates);
+    settings.voiceOrder = sanitizeOrder(raw.voiceOrder);
+    if (Object.keys(settings.voiceOrder).length === 0) settings.voiceOrder = orderFromScenarios(settings.voiceScenarios);
+    settings.voiceSpeakers = sanitizeSpeakers(raw.voiceSpeakers);
+    settings.markTexts = sanitizeMarkTexts(raw.markTexts);
     settings.password = this._decodePassword(raw);
     return settings;
   }
@@ -109,6 +210,11 @@ class SettingsStore {
       buhEnabled: payload.buhEnabled === true,
       buhFile: payload.buhFile || '',
       voiceScenarios: sanitizeScenarios(payload.voiceScenarios),
+      voiceNameLength: sanitizeNameLength(payload.voiceNameLength),
+      voiceRates: sanitizeRates(payload.voiceRates),
+      voiceOrder: sanitizeOrder(payload.voiceOrder),
+      voiceSpeakers: sanitizeSpeakers(payload.voiceSpeakers),
+      markTexts: sanitizeMarkTexts(payload.markTexts),
       voicePython: payload.voicePython || '',
       voiceModel: payload.voiceModel || '',
       voiceSpeaker: payload.voiceSpeaker || '',
@@ -137,6 +243,11 @@ class SettingsStore {
       buhEnabled: settings.buhEnabled,
       buhFile: settings.buhFile,
       voiceScenarios: settings.voiceScenarios.slice(),
+      voiceNameLength: settings.voiceNameLength,
+      voiceRates: { ...settings.voiceRates },
+      voiceOrder: { ...settings.voiceOrder },
+      voiceSpeakers: { ...settings.voiceSpeakers },
+      markTexts: { ...settings.markTexts },
       voicePython: settings.voicePython,
       voiceModel: settings.voiceModel,
       voiceSpeaker: settings.voiceSpeaker,
@@ -157,4 +268,21 @@ class SettingsStore {
   }
 }
 
-module.exports = { SettingsStore, DEFAULTS, VOICE_SCENARIOS, sanitizeScenarios };
+module.exports = {
+  SettingsStore,
+  DEFAULTS,
+  VOICE_SCENARIOS,
+  sanitizeScenarios,
+  sanitizeNameLength,
+  sanitizeRates,
+  sanitizeOrder,
+  sanitizeSpeakers,
+  orderFromScenarios,
+  sanitizeMarkTexts,
+  MARK_TEXTS,
+  MARK_TEXT_MAX,
+  DEFAULT_NAME_LENGTH,
+  NAME_LENGTH_MAX,
+  RATE_MIN,
+  RATE_MAX,
+};

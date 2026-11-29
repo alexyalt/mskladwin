@@ -113,6 +113,7 @@ const M = Object.freeze({
   syncPendingLeft: (n) => `Осталось в очереди: ${n} поз.`,
   syncAborted: (reason) => `Синхронизация прервана: ${reason}`,
   offlineLoaded: (time) => `Остатки загружены ${time}`,
+  offlineStockMoment: (moment) => `Остатки на дату перемещения: ${moment}`,
   offlineLoadFailed: (reason) => `Офлайн не включён — не удалось загрузить остатки: ${reason}`,
   offlineLoadFailedOld: (reason, savedAt) =>
     `Остатки не обновлены (${reason}). Работа по копии от ${savedAt}`,

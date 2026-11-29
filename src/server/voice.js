@@ -14,7 +14,12 @@
  * командой выхода — она просто пропускается.
  *
  * Числа в текст переводит сам воркер (`num2words`), поэтому сюда можно передавать
- * «10 БУХ 8» как есть: подсказка должна звучать как «десять БУХ восемь».
+ * уже готовую строку. Произносится только то, что пришло в сегментах.
+ *
+ * У каждого сегмента своя скорость и свой голос: `g@1.2~aidar:6408`. Голос сегмента
+ * перекрывает голос воркера (`--speaker`), поэтому первая фраза может звучать мужским
+ * голосом, а продолжение — женским. Прерывание чужой фразы — забота воркера: он
+ * обрывает звук по новой строке (см. `src/tts/tts_worker.py`).
  *
  * Все ошибки здесь не критичны: нет python, нет модели, нет аудиоустройства —
  * сканирование продолжает работать, причина остаётся в `status()`.
@@ -26,8 +31,23 @@ const { spawn } = require('node:child_process');
 const DEFAULT_SPEAKER = 'baya';
 /** Ограничение на длину фразы: подсказка — это несколько слов, а не абзац. */
 const MAX_TEXT = 300;
+/** Режимы чтения цифр воркера: n — числом, d — по цифрам, g — по группам, r — как есть. */
+const VOICE_MODES = Object.freeze(['n', 'd', 'g', 'r']);
+/** Разделитель сегментов одной реплики (воркер произносит их подряд). */
+const SEGMENT_SEPARATOR = '|';
+/** Допустимое имя голоса Silero в префиксе сегмента: буквы, цифры, дефис, подчёркивание. */
+const SPEAKER_RE = /^[A-Za-z0-9_-]{1,24}$/;
+/** Границы скорости речи: 0.5 — вдвое медленнее, 2.0 — вдвое быстрее. */
+const RATE_MIN = 0.5;
+const RATE_MAX = 2.0;
 /** Сколько последних строк stderr воркера держим для диагностики. */
 const STDERR_TAIL = 6;
+/**
+ * Команда воркеру: оборвать текущую реплику и не доигрывать её.
+ * Нужна, когда новый код отсканирован, но сказать по нему нечего (товар не найден,
+ * озвучка выключена) — иначе старое длинное название договаривается до конца.
+ */
+const STOP_COMMAND = '__stop__';
 
 /** Текст в одну строку: переводы строк ломают построчный протокол stdin. */
 function cleanText(text) {
@@ -37,6 +57,55 @@ function cleanText(text) {
     .trim()
     .slice(0, MAX_TEXT);
 }
+
+/** Скорость речи из настроек: число 0.5…2.0, иначе null (значит «как обычно»). */
+function clampRate(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return null;
+  const clamped = Math.min(RATE_MAX, Math.max(RATE_MIN, number));
+  return Math.round(clamped * 100) / 100;
+}
+
+/** Голос из настроек: имя silero-спикера, иначе пустая строка («голос воркера»). */
+function clampSpeaker(value) {
+  const text = String(value == null ? '' : value).trim();
+  return SPEAKER_RE.test(text) ? text : '';
+}
+
+/**
+ * Сегмент фразы → часть строки протокола: `g:6408`, `g@1.2:6408`, `g@1.2~aidar:6408`, `n:10`.
+ * @param {string|{mode?: string, text?: string, rate?: number}} segment
+ * @returns {string}
+ */
+function segmentText(segment) {
+  if (segment && typeof segment === 'object') {
+    const mode = VOICE_MODES.includes(segment.mode) ? segment.mode : 'n';
+    // «|» внутри текста сломал бы разбор — заменяем пробелом.
+    const text = cleanText(segment.text).replace(/\|/g, ' ');
+    if (!text) return '';
+    const rate = clampRate(segment.rate);
+    // Скорость и голос — на каждый сегмент свои: `g@1.2~aidar:6408`. Без пометок — 1.0
+    // и голос воркера, и режим n в этом случае пишется без префикса, как раньше
+    // (совместимость протокола).
+    const speaker = clampSpeaker(segment.speaker);
+    const prefix = `${mode}${rate && Math.abs(rate - 1) > 0.001 ? `@${rate}` : ''}${speaker ? `~${speaker}` : ''}`;
+    if (prefix === mode) return mode === 'n' ? text : `${mode}:${text}`;
+    return `${prefix}:${text}`;
+  }
+  return cleanText(segment).replace(/\|/g, ' ');
+}
+
+/**
+ * Фраза → готовая строка протокола. Массив сегментов склеивается через «|»,
+ * чтобы воркер прочитал всю реплику одной строкой и произнёс её целиком.
+ * @param {string|Array<string|{mode?: string, text?: string}>} input
+ * @returns {string}
+ */
+function buildPayload(input) {
+  const list = Array.isArray(input) ? input : [input];
+  return list.map(segmentText).filter(Boolean).join(SEGMENT_SEPARATOR);
+}
+
 
 class Voice {
   /**
@@ -60,12 +129,15 @@ class Voice {
 
   /**
    * Озвучить фразу. Не блокирует вызывающий код и никогда не бросает.
-   * @param {string} text
+   * Новая фраза обрывает ту, что звучит сейчас: воркер останавливает
+   * воспроизведение и берёт свежую строку (устаревшие отбрасываются).
+   * @param {string|Array<string|{mode?: string, text?: string}>} input строка
+   *   протокола или набор сегментов: `{mode: 'g', text: '6408'}`
    * @param {{python?: string, model?: string, speaker?: string}} [config]
    * @returns {boolean} принята ли фраза воркеру
    */
-  speak(text, config = {}) {
-    const payload = cleanText(text);
+  speak(input, config = {}) {
+    const payload = buildPayload(input);
     if (!payload) return false;
     const child = this._ensure(config);
     if (!child) return false;
@@ -171,6 +243,22 @@ class Voice {
     console.error(`[voice] ${reason}`);
   }
 
+  /**
+   * Обрывает текущую реплику, не убивая воркер: пришёл новый код — старое название
+   * договаривать не нужно, даже если у нового кода озвучивать нечего.
+   * @returns {boolean} передана ли команда
+   */
+  cancel() {
+    const child = this.child;
+    if (!child || child.exitCode !== null || this.disabled) return false;
+    try {
+      child.stdin.write(`${STOP_COMMAND}\n`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Остановка при выходе приложения. Между фразами воркер никто не гасит. */
   stop() {
     const child = this.child;
@@ -205,4 +293,19 @@ class Voice {
   }
 }
 
-module.exports = { Voice, cleanText, DEFAULT_SPEAKER, MAX_TEXT };
+module.exports = {
+  Voice,
+  cleanText,
+  segmentText,
+  buildPayload,
+  DEFAULT_SPEAKER,
+  MAX_TEXT,
+  SEGMENT_SEPARATOR,
+  STOP_COMMAND,
+  VOICE_MODES,
+  RATE_MIN,
+  RATE_MAX,
+  SPEAKER_RE,
+  clampRate,
+  clampSpeaker,
+};

@@ -55,11 +55,70 @@
 
     <fieldset class="extra">
       <legend>Голосовые подсказки (Silero TTS)</legend>
-      <details class="multi" id="voice-menu">
-        <summary id="voice-summary">выключены</summary>
-        <label class="check"><input type="checkbox" data-voice="buh"> Озвучка БУХ — «10 БУХ 8»: остаток на складе и по бухучёту</label>
-        <label class="check"><input type="checkbox" data-voice="stock"> Озвучка остатка — остаток на исходном складе после скана</label>
-      </details>
+      <p class="hint" id="voice-order-hint">Порядок озвучки — по номеру: чем меньше число, тем раньше звучит пункт (по умолчанию 10, 20, 30, 40 — можно вставить 15 между ними). Скорость: 1 — обычная, 1.3 — быстрее, 0.8 — медленнее. Голос — свой на каждый пункт: например код мужским, остальное женским. Настройки пункта открываются стрелкой.</p>
+      <div class="voice-list" id="voice-menu">
+        <details class="voice-item" data-scenario="code">
+          <summary>
+            <span class="voice-name">Код товара <small>«шестьдесят четыре ноль восемь»</small></span>
+            <span class="voice-tags" data-tags="code"></span>
+          </summary>
+          <div class="voice-fields">
+            <label class="check"><input type="checkbox" data-voice="code"> озвучивать</label>
+            <label class="rate">порядок <input type="number" data-order="code" min="1" max="99" step="1" placeholder="10"></label>
+            <label class="rate">скорость <input type="number" data-rate="code" min="0.5" max="2" step="0.1" placeholder="1"></label>
+            <label class="rate">голос <select data-speaker="code"></select></label>
+          </div>
+        </details>
+        <details class="voice-item" data-scenario="name">
+          <summary>
+            <span class="voice-name">Название товара</span>
+            <span class="voice-tags" data-tags="name"></span>
+          </summary>
+          <div class="voice-fields">
+            <label class="check"><input type="checkbox" data-voice="name"> озвучивать</label>
+            <label class="rate">символов <input type="number" id="f-voice-name-length" min="0" max="80" step="5" value="30"></label>
+            <label class="rate">порядок <input type="number" data-order="name" min="1" max="99" step="1" placeholder="20"></label>
+            <label class="rate">скорость <input type="number" data-rate="name" min="0.5" max="2" step="0.1" placeholder="1"></label>
+            <label class="rate">голос <select data-speaker="name"></select></label>
+          </div>
+        </details>
+        <details class="voice-item" data-scenario="stock">
+          <summary>
+            <span class="voice-name">Остаток на исходном складе <small>«10»</small></span>
+            <span class="voice-tags" data-tags="stock"></span>
+          </summary>
+          <div class="voice-fields">
+            <label class="check"><input type="checkbox" data-voice="stock"> озвучивать</label>
+            <label class="rate">порядок <input type="number" data-order="stock" min="1" max="99" step="1" placeholder="30"></label>
+            <label class="rate">скорость <input type="number" data-rate="stock" min="0.5" max="2" step="0.1" placeholder="1"></label>
+            <label class="rate">голос <select data-speaker="stock"></select></label>
+          </div>
+        </details>
+        <details class="voice-item" data-scenario="mark">
+          <summary>
+            <span class="voice-name">Сверка с БУ <small>маркер из текстов ниже</small></span>
+            <span class="voice-tags" data-tags="mark"></span>
+          </summary>
+          <div class="voice-fields">
+            <label class="check"><input type="checkbox" data-voice="mark"> озвучивать</label>
+            <label class="rate">порядок <input type="number" data-order="mark" min="1" max="99" step="1" placeholder="40"></label>
+            <label class="rate">скорость <input type="number" data-rate="mark" min="0.5" max="2" step="0.1" placeholder="1"></label>
+            <label class="rate">голос <select data-speaker="mark"></select></label>
+          </div>
+        </details>
+      </div>
+      <p class="hint">Тексты маркеров сверки — свои слова вместо «БРАВО», «СИГМА», «ОШИБКА БРАВО». Пустое поле — значение по умолчанию. Один и тот же текст звучит в наушнике и показывается на экране.</p>
+      <div class="grid" id="voice-marktexts">
+        <label>Есть и в БУ, и в МойСклад
+          <input id="f-mark-match" type="text" maxlength="60" spellcheck="false" placeholder="БРАВО">
+        </label>
+        <label>В карточке нет артикула БП
+          <input id="f-mark-noarticle" type="text" maxlength="60" spellcheck="false" placeholder="СИГМА">
+        </label>
+        <label>В БУ нет, но по учёту числится
+          <input id="f-mark-orphan" type="text" maxlength="60" spellcheck="false" placeholder="ОШИБКА БРАВО">
+        </label>
+      </div>
       <div class="grid" id="voice-paths">
         <label>Python
           <input id="f-voice-python" type="text" spellcheck="false" placeholder="авто: sileroTTS\python\python.exe или python">
@@ -67,7 +126,7 @@
         <label>Модель
           <input id="f-voice-model" type="text" spellcheck="false" placeholder="авто: sileroTTS\model\v5_ru.pt">
         </label>
-        <label>Голос
+        <label>Голос по умолчанию
           <select id="f-voice-speaker">
             <option value="">baya (по умолчанию)</option>
             <option value="aidar">aidar</option>
@@ -119,7 +178,7 @@
 
   <div class="result card" id="result" aria-live="polite">
     <div class="result-line" id="result-line"></div>
-    <div class="result-buh" id="result-buh" hidden></div>
+    <div class="result-mark" id="result-mark" hidden></div>
     <div class="result-name" id="result-name">Отсканируйте или введите код товара</div>
     <div class="result-code" id="result-code"></div>
     <div class="progress" id="progress" hidden></div>
