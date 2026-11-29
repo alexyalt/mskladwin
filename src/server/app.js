@@ -162,6 +162,9 @@ function createApp(options) {
       return session.state();
     },
     'POST /api/scan': async (body) => {
+      // Новый код обрывает звучащую фразу сразу, не дожидаясь ответа: старое название
+      // не должно договариваться поверх новой подсказки.
+      if (voice) voice.cancel();
       const result = await session.submit(body.code, body.quantity, body.docType);
       const state = session.state();
       // Готовая фраза для озвучки; интерфейс отдаёт её в /api/voice/say после звука успеха.
@@ -179,6 +182,8 @@ function createApp(options) {
       const spoken = voice && input ? voice.say(input) : false;
       return { spoken, voice: voiceStatus() };
     },
+    // Ручная остановка озвучки: тем же путём интерфейс гасит фразу, начатую до скана.
+    'POST /api/voice/stop': () => ({ cancelled: voice ? voice.cancel() : false, voice: voiceStatus() }),
     'GET /api/voice': () => voiceStatus(),
     'POST /api/buh/check': () => session.buhStatus(settings.load()),
     'POST /api/remove': async (body) => {

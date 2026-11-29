@@ -235,6 +235,12 @@ def main(argv):
                 except Exception as error:  # noqa: BLE001
                     print(f"прогрев: {error}", file=sys.stderr, flush=True)
                 continue
+            if lowered == "__stop__":
+                # Явная отмена: новый код отсканирован, но говорить по нему нечего
+                # (товар не найден, озвучка выключена). Обрываем старую реплику сразу.
+                bump_serial()
+                interrupt()
+                continue
             if lowered == "run":
                 for demo in (
                     "Программа запущена.",

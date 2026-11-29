@@ -560,10 +560,30 @@
       });
   }
 
+  /** Отложенная реплика: таймер помним, чтобы новый скан мог её снять. */
+  var speakTimer = null;
+
+  /**
+   * Оборвать озвучку: снимает отложенную фразу и просит воркер замолчать.
+   * Нужно, когда новый код отсканирован, а озвучивать по нему нечего —
+   * иначе старое название договаривается до конца.
+   */
+  function stopSpeech() {
+    if (speakTimer) {
+      clearTimeout(speakTimer);
+      speakTimer = null;
+    }
+    api('POST', '/api/voice/stop', {}).catch(function () {
+      /* голос не обязателен */
+    });
+  }
+
   /** Голосовая подсказка — после сигнала успеха (≈0,2 с), чтобы не наложиться на него. */
   function speakAfterBeep(text, segments) {
     // Новая реплика обрывает предыдущую — это делает воркер по новой строке.
-    setTimeout(function () {
+    if (speakTimer) clearTimeout(speakTimer);
+    speakTimer = setTimeout(function () {
+      speakTimer = null;
       var body = segments && segments.length ? { text: text, segments: segments } : { text: text };
       api('POST', '/api/voice/say', body).catch(function () {
         /* голос не обязателен */
@@ -573,6 +593,8 @@
 
   function submit(code, quantity) {
     if (!state || !state.started) return;
+    // Скан или ручной ввод кода — сразу гасим предыдущую фразу, не дожидаясь ответа сервера.
+    stopSpeech();
     beep('scan');
     // Документ фиксируется в момент ввода: позиция уйдёт туда, куда её сканировали,
     // даже если она ещё в очереди, а документ уже переключили.
@@ -755,6 +777,7 @@
     $('f-voice-python').addEventListener('change', saveExtras);
     $('f-voice-model').addEventListener('change', saveExtras);
     $('f-voice-speaker').addEventListener('change', saveExtras);
+    $('f-voice-name-length').addEventListener('change', saveExtras);
     voiceBoxes().forEach(function (box) {
       box.addEventListener('change', saveExtras);
     });

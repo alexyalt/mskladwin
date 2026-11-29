@@ -42,6 +42,12 @@ const RATE_MIN = 0.5;
 const RATE_MAX = 2.0;
 /** Сколько последних строк stderr воркера держим для диагностики. */
 const STDERR_TAIL = 6;
+/**
+ * Команда воркеру: оборвать текущую реплику и не доигрывать её.
+ * Нужна, когда новый код отсканирован, но сказать по нему нечего (товар не найден,
+ * озвучка выключена) — иначе старое длинное название договаривается до конца.
+ */
+const STOP_COMMAND = '__stop__';
 
 /** Текст в одну строку: переводы строк ломают построчный протокол stdin. */
 function cleanText(text) {
@@ -237,6 +243,22 @@ class Voice {
     console.error(`[voice] ${reason}`);
   }
 
+  /**
+   * Обрывает текущую реплику, не убивая воркер: пришёл новый код — старое название
+   * договаривать не нужно, даже если у нового кода озвучивать нечего.
+   * @returns {boolean} передана ли команда
+   */
+  cancel() {
+    const child = this.child;
+    if (!child || child.exitCode !== null || this.disabled) return false;
+    try {
+      child.stdin.write(`${STOP_COMMAND}\n`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** Остановка при выходе приложения. Между фразами воркер никто не гасит. */
   stop() {
     const child = this.child;
@@ -279,6 +301,7 @@ module.exports = {
   DEFAULT_SPEAKER,
   MAX_TEXT,
   SEGMENT_SEPARATOR,
+  STOP_COMMAND,
   VOICE_MODES,
   RATE_MIN,
   RATE_MAX,

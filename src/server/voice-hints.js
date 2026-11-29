@@ -253,6 +253,11 @@ class VoiceHints {
     return this.voice.speak(input, this.config);
   }
 
+  /** Оборвать текущую реплику: пришёл новый код, старую фразу не договариваем. */
+  cancel() {
+    return this.voice.cancel();
+  }
+
   status() {
     return { enabled: this.enabled, scenarios: this.scenarios.slice(), ...this.voice.status(), model: this.config.model };
   }
