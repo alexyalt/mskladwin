@@ -32,7 +32,7 @@ const DEFAULTS = Object.freeze({
 });
 
 /** Сценарии озвучки. Порядок задаёт порядок пунктов в меню настроек. */
-const VOICE_SCENARIOS = Object.freeze(['buh', 'stock']);
+const VOICE_SCENARIOS = Object.freeze(['code', 'stock', 'buh', 'mark']);
 
 /** Строковые поля, которые переносятся из файла настроек как есть. */
 const STRING_FIELDS = Object.freeze([

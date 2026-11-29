@@ -73,6 +73,11 @@ body.offline .switch span { color: var(--offline); font-weight: 600; }
 .result-buh { font-size: 26px; font-weight: 700; color: #6a1b9a; margin-top: 2px; font-variant-numeric: tabular-nums; }
 .result-buh.zero { color: #2e7d32; }
 .result-buh.minus { color: var(--error); }
+/* Сверка с БУ по наличию: зелёный — совпало, жёлтый — нет артикула, красный — кода нет в БУ. */
+.result-mark { font-size: 20px; font-weight: 700; letter-spacing: 0.04em; margin-top: 2px; }
+.result-mark.ok { color: #2e7d32; }
+.result-mark.warn { color: #ef6c00; }
+.result-mark.error { color: var(--error); }
 .result-name { font-size: 18px; margin-top: 4px; white-space: pre-line; }
 .result-code { color: var(--muted); margin-top: 4px; white-space: pre-line; }
 .result.error .result-name, .result.error .result-code { color: var(--error); }

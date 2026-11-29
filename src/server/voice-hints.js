@@ -12,11 +12,18 @@
  * а интерфейс после звука успешного скана просит её озвучить (`/api/voice/say`), поэтому
  * голос всегда звучит ПОСЛЕ сигнала, а не наперегонки с ним.
  *
- * Сценарии (settings.voiceScenarios):
+ * Сценарии (settings.voiceScenarios), произносятся в этом же порядке:
+ * - `code`  — «Код товара»: код МойСклад (он напечатан на этикетке) по группам цифр:
+ *   `6408` → «шестьдесят четыре ноль восемь». Артикул БП не озвучивается — префикс
+ *   одинаков у всех позиций и на каждом скане съедал бы время;
  * - `stock` — «Озвучка остатка»: `{остаток на исходном складе}`;
- * - `buh`   — «Озвучка БУХ»: `{остаток на исходном складе} БУХ {buh_left}`, только если код
- *   найден в CSV сверки (если buh_left = 0 — «10 БУХ 0»). Если код не найден — ничего
- *   (или просто остаток, когда включён и сценарий `stock`).
+ * - `buh`   — «Озвучка БУХ»: `{остаток} БУХ {buh_left}`, только если код найден
+ *   в CSV сверки (если buh_left = 0 — «10 БУХ 0»). Если кода нет — остаётся `stock`;
+ * - `mark`  — «Сверка с БУ по наличию»: `БРАВО` / `СИГМА` / `ОШИБКА БРАВО`
+ *   (см. `buh-check.js`), озвучивается как есть.
+ *
+ * Режим чтения цифр задаётся сегментом и исполняется воркером: `n` — числом,
+ * `d` — по цифрам, `g` — по группам, `r` — как есть.
  */
 
 const fs = require('node:fs');
@@ -34,18 +41,42 @@ function spokenNumber(value) {
 }
 
 /**
- * Фраза для успешного скана или '' (ничего не говорить).
- * @param {object} result `session.result` со `stockLeft` и `buhLeft`
- * @param {string[]} scenarios включённые сценарии
+ * Сегменты фразы для успешного скана: режим чтения цифр + текст.
+ * @param {object} result `session.result` со `code`, `stockLeft`, `buhLeft`, `buhMark`
+ * @param {string[]} scenarios включённые сценарии (`code`, `stock`, `buh`, `mark`)
+ * @returns {Array<{mode: string, text: string}>}
  */
-function buildSpeech(result, scenarios) {
-  if (!result || result.kind !== 'success' || result.error) return '';
+function buildSegments(result, scenarios) {
+  if (!result || result.kind !== 'success' || result.error) return [];
   const list = Array.isArray(scenarios) ? scenarios : [];
+  const segments = [];
   const stock = spokenNumber(result.stockLeft);
-  const hasBuh = result.buhLeft !== null && result.buhLeft !== undefined && Number.isFinite(Number(result.buhLeft));
-  if (list.includes('buh') && hasBuh && stock) return `${stock} БУХ ${spokenNumber(result.buhLeft)}`;
-  if (list.includes('stock') && stock) return stock;
-  return '';
+  const hasBuh =
+    result.buhLeft !== null && result.buhLeft !== undefined && Number.isFinite(Number(result.buhLeft));
+
+  // Код товара МойСклад — тот, что напечатан на этикетке; читается по группам.
+  if (list.includes('code')) {
+    const digits = String(result.code == null ? '' : result.code).replace(/[^0-9]/g, '');
+    if (digits) segments.push({ mode: 'g', text: digits });
+  }
+  // «10 БУХ 8» — количество по учёту; если его в таблице нет, остаётся просто остаток.
+  if (list.includes('buh') && hasBuh && stock) {
+    segments.push({ mode: 'n', text: `${stock} БУХ ${spokenNumber(result.buhLeft)}` });
+  } else if (list.includes('stock') && stock) {
+    segments.push({ mode: 'n', text: stock });
+  }
+  // Маркер сверки по наличию: БРАВО / СИГМА / ОШИБКА БРАВО.
+  if (list.includes('mark') && result.buhMark) {
+    segments.push({ mode: 'r', text: String(result.buhMark) });
+  }
+  return segments;
+}
+
+/** Тот же набор, но текстом — для экрана и для отладочных тестов. */
+function buildSpeech(result, scenarios) {
+  return buildSegments(result, scenarios)
+    .map((segment) => segment.text)
+    .join(' ');
 }
 
 /** Ищет python рядом с моделью: portable-python, venv или системный `python`. */
@@ -127,9 +158,15 @@ class VoiceHints {
     return this.enabled ? buildSpeech(result, this.scenarios) : '';
   }
 
-  say(text) {
+  /** Сегменты фразы: режим чтения цифр + текст (см. `buildSegments`). */
+  segmentsFor(result) {
+    return this.enabled ? buildSegments(result, this.scenarios) : [];
+  }
+
+  /** @param {string|Array<{mode: string, text: string}>} input */
+  say(input) {
     if (!this.enabled) return false;
-    return this.voice.speak(text, this.config);
+    return this.voice.speak(input, this.config);
   }
 
   status() {
@@ -141,4 +178,12 @@ class VoiceHints {
   }
 }
 
-module.exports = { VoiceHints, buildSpeech, spokenNumber, findPython, resolveFrom, defaultScriptPath };
+module.exports = {
+  VoiceHints,
+  buildSpeech,
+  buildSegments,
+  spokenNumber,
+  findPython,
+  resolveFrom,
+  defaultScriptPath,
+};

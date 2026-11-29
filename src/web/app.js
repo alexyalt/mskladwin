@@ -168,6 +168,14 @@
     updateExtras();
   }
 
+  /** Подписи пунктов меню озвучки — те же имена, что в свёрнутом виде. */
+  var VOICE_LABELS = {
+    code: 'Код товара',
+    stock: 'Озвучка остатка',
+    buh: 'Озвучка БУХ',
+    mark: 'Сверка с БУ',
+  };
+
   function voiceBoxes() {
     return Array.prototype.slice.call(document.querySelectorAll('#voice-menu input[data-voice]'));
   }
@@ -190,7 +198,7 @@
         return box.checked;
       })
       .map(function (box) {
-        return box.getAttribute('data-voice') === 'buh' ? 'Озвучка БУХ' : 'Озвучка остатка';
+        return VOICE_LABELS[box.getAttribute('data-voice')] || box.getAttribute('data-voice');
       });
     $('voice-summary').textContent = names.length ? names.join(', ') : 'выключены';
     $('voice-paths').hidden = names.length === 0;
@@ -321,6 +329,14 @@
     buhEl.textContent = result.kind === 'success' ? result.buhLine || '' : '';
     buhEl.classList.toggle('zero', result.buhLeft === 0);
     buhEl.classList.toggle('minus', typeof result.buhLeft === 'number' && result.buhLeft < 0);
+    // Сверка с БУ по наличию: БРАВО / СИГМА / ОШИБКА БРАВО.
+    var markEl = $('result-mark');
+    var mark = result.kind === 'success' ? result.markLine || '' : '';
+    markEl.hidden = !mark;
+    markEl.textContent = mark;
+    markEl.classList.toggle('error', mark === 'ОШИБКА БРАВО');
+    markEl.classList.toggle('warn', mark === 'СИГМА');
+    markEl.classList.toggle('ok', mark === 'БРАВО');
     if (result.kind === 'success') {
       $('result-line').textContent = result.line;
       $('result-name').textContent = result.name;
@@ -398,7 +414,7 @@
             highlight(error ? 'error' : next.result && next.result.neutral ? 'none' : 'success');
           }
           beep(error ? 'error' : 'success');
-          if (!error && next.speech) speakAfterBeep(next.speech);
+          if (!error && next.speech) speakAfterBeep(next.speech, next.speechSegments);
         } else if (inflight === 0) {
           highlight('none');
         }
@@ -422,9 +438,11 @@
   }
 
   /** Голосовая подсказка — после сигнала успеха (≈0,2 с), чтобы не наложиться на него. */
-  function speakAfterBeep(text) {
+  function speakAfterBeep(text, segments) {
+    // Новая реплика обрывает предыдущую — это делает воркер по новой строке.
     setTimeout(function () {
-      api('POST', '/api/voice/say', { text: text }).catch(function () {
+      var body = segments && segments.length ? { text: text, segments: segments } : { text: text };
+      api('POST', '/api/voice/say', body).catch(function () {
         /* голос не обязателен */
       });
     }, 200);

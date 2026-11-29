@@ -26,6 +26,10 @@ const { spawn } = require('node:child_process');
 const DEFAULT_SPEAKER = 'baya';
 /** Ограничение на длину фразы: подсказка — это несколько слов, а не абзац. */
 const MAX_TEXT = 300;
+/** Режимы чтения цифр воркера: n — числом, d — по цифрам, g — по группам, r — как есть. */
+const VOICE_MODES = Object.freeze(['n', 'd', 'g', 'r']);
+/** Разделитель сегментов одной реплики (воркер произносит их подряд). */
+const SEGMENT_SEPARATOR = '|';
 /** Сколько последних строк stderr воркера держим для диагностики. */
 const STDERR_TAIL = 6;
 
@@ -37,6 +41,34 @@ function cleanText(text) {
     .trim()
     .slice(0, MAX_TEXT);
 }
+
+/**
+ * Сегмент фразы → часть строки протокола.
+ * @param {string|{mode?: string, text?: string}} segment
+ * @returns {string}
+ */
+function segmentText(segment) {
+  if (segment && typeof segment === 'object') {
+    const mode = VOICE_MODES.includes(segment.mode) ? segment.mode : 'n';
+    // «|» внутри текста сломал бы разбор — заменяем пробелом.
+    const text = cleanText(segment.text).replace(/\|/g, ' ');
+    if (!text) return '';
+    return mode === 'n' ? text : `${mode}:${text}`;
+  }
+  return cleanText(segment).replace(/\|/g, ' ');
+}
+
+/**
+ * Фраза → готовая строка протокола. Массив сегментов склеивается через «|»,
+ * чтобы воркер прочитал всю реплику одной строкой и произнёс её целиком.
+ * @param {string|Array<string|{mode?: string, text?: string}>} input
+ * @returns {string}
+ */
+function buildPayload(input) {
+  const list = Array.isArray(input) ? input : [input];
+  return list.map(segmentText).filter(Boolean).join(SEGMENT_SEPARATOR);
+}
+
 
 class Voice {
   /**
@@ -60,12 +92,15 @@ class Voice {
 
   /**
    * Озвучить фразу. Не блокирует вызывающий код и никогда не бросает.
-   * @param {string} text
+   * Новая фраза обрывает ту, что звучит сейчас: воркер останавливает
+   * воспроизведение и берёт свежую строку (устаревшие отбрасываются).
+   * @param {string|Array<string|{mode?: string, text?: string}>} input строка
+   *   протокола или набор сегментов: `{mode: 'g', text: '6408'}`
    * @param {{python?: string, model?: string, speaker?: string}} [config]
    * @returns {boolean} принята ли фраза воркеру
    */
-  speak(text, config = {}) {
-    const payload = cleanText(text);
+  speak(input, config = {}) {
+    const payload = buildPayload(input);
     if (!payload) return false;
     const child = this._ensure(config);
     if (!child) return false;
@@ -205,4 +240,13 @@ class Voice {
   }
 }
 
-module.exports = { Voice, cleanText, DEFAULT_SPEAKER, MAX_TEXT };
+module.exports = {
+  Voice,
+  cleanText,
+  segmentText,
+  buildPayload,
+  DEFAULT_SPEAKER,
+  MAX_TEXT,
+  SEGMENT_SEPARATOR,
+  VOICE_MODES,
+};

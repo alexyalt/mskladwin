@@ -57,8 +57,10 @@
       <legend>Голосовые подсказки (Silero TTS)</legend>
       <details class="multi" id="voice-menu">
         <summary id="voice-summary">выключены</summary>
-        <label class="check"><input type="checkbox" data-voice="buh"> Озвучка БУХ — «10 БУХ 8»: остаток на складе и по бухучёту</label>
+        <label class="check"><input type="checkbox" data-voice="code"> Код товара — «шестьдесят четыре ноль восемь»: озвучивается код МойСклад с этикетки</label>
         <label class="check"><input type="checkbox" data-voice="stock"> Озвучка остатка — остаток на исходном складе после скана</label>
+        <label class="check"><input type="checkbox" data-voice="buh"> Озвучка БУХ — «10 БУХ 8»: остаток на складе и по бухучёту</label>
+        <label class="check"><input type="checkbox" data-voice="mark"> Сверка с БУ по наличию — «БРАВО», «СИГМА», «ОШИБКА БРАВО»</label>
       </details>
       <div class="grid" id="voice-paths">
         <label>Python
@@ -120,6 +122,7 @@
   <div class="result card" id="result" aria-live="polite">
     <div class="result-line" id="result-line"></div>
     <div class="result-buh" id="result-buh" hidden></div>
+    <div class="result-mark" id="result-mark" hidden></div>
     <div class="result-name" id="result-name">Отсканируйте или введите код товара</div>
     <div class="result-code" id="result-code"></div>
     <div class="progress" id="progress" hidden></div>

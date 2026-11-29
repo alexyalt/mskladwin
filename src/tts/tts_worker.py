@@ -4,8 +4,14 @@
 
 Запускается приложением один раз при первой подсказке и живёт в фоне до выхода:
 загрузка модели Silero занимает несколько секунд, поэтому перезапуск на каждую
-фразу недопустим. Протокол — построчный: одна строка текста в stdin = одна
-подсказка, числа переводятся в слова (`10 БУХ 8` → «десять БУХ восемь»).
+фразу недопустим. Протокол — построчный: одна строка в stdin = одна реплика.
+Разбор строки и превращение цифр в слова живут в `tts_text.py` (чистые функции,
+проверяются без модели).
+
+Новое сканирование обрывает текущую фразу: строки читает главный поток, звук
+играет отдельный поток-проигрыватель, поэтому `sd.stop()` срабатывает сразу,
+не дожидаясь конца синтеза. Устаревшие строки, накопившиеся за время
+воспроизведения, отбрасываются — озвучивается только самая свежая.
 
 Сам синтез — это torch и sounddevice, которые лежат рядом с EXE (в папке
 `sileroTTS`), а не внутри него: скрипт только пользуется ими.
@@ -13,6 +19,7 @@
 Ручная проверка из консоли:
 
     python tts_worker.py --model ..\\sileroTTS\\model\\v5_ru.pt
+    > g:6408|n:10|r:БРАВО
     > 10 БУХ 8
     > run
 
@@ -22,18 +29,24 @@
 
 import argparse
 import os
+import queue
 import re
 import sys
+import threading
+
+import tts_text
 
 # --- консоль Windows по умолчанию не в UTF-8: без этого кириллица падает при печати
 for stream in (sys.stdin, sys.stdout, sys.stderr):
     try:
         stream.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
+    except Exception:  # noqa: BLE001
         pass
 
 DEFAULT_SPEAKER = "baya"
 SAMPLE_RATE = 48000
+# Сколько ждать проигрыватель, прежде чем проверить, не пора ли выходить.
+PLAYER_TICK = 0.2
 
 
 def parse_args(argv):
@@ -58,7 +71,6 @@ def main(argv):
     import numpy as np
     import sounddevice as sd
     import torch
-    from num2words import num2words
 
     warnings.filterwarnings("ignore", category=UserWarning)
 
@@ -71,27 +83,6 @@ def main(argv):
         return 3
     model.to(device)
     print("озвучка готова", flush=True)
-
-    number_re = re.compile(r"\d+(?:[.,]\d+)?")
-
-    def number_to_words_ru(text):
-        """Заменяет числа в тексте на русские слова; на нечислах не падает."""
-
-        def replace_match(match):
-            raw = match.group().replace(",", ".")
-            try:
-                if "." in raw:
-                    whole, fraction = raw.split(".", 1)
-                    return (
-                        num2words(int(whole), lang="ru")
-                        + " целых "
-                        + num2words(int(fraction), lang="ru")
-                    )
-                return num2words(int(raw), lang="ru")
-            except Exception:
-                return match.group()
-
-        return number_re.sub(replace_match, text)
 
     def split_into_sentences(text):
         parts = re.split(r"(?<=[.!?])\s+|\n+", text)
@@ -107,23 +98,54 @@ def main(argv):
         sd.play(samples, SAMPLE_RATE)
         sd.wait()
 
-    def speak(text):
-        prepared = number_to_words_ru(text)
-        print(prepared, flush=True)
-        for sentence in split_into_sentences(prepared):
-            try:
-                speak_text(sentence)
-            except Exception as error:  # noqa: BLE001 — одна фраза не должна ронять воркер
-                print(f"ошибка воспроизведения: {error}", file=sys.stderr, flush=True)
+    def speak_line(line):
+        """Одна строка протокола: сегменты через «|» произносятся подряд."""
+        for mode, text in tts_text.parse_line(line):
+            prepared = tts_text.render(mode, text)
+            if not prepared.strip():
+                continue
+            print(prepared, flush=True)
+            for sentence in split_into_sentences(prepared):
+                try:
+                    speak_text(sentence)
+                except Exception as error:  # noqa: BLE001 — одна фраза не должна ронять воркер
+                    print(f"ошибка воспроизведения: {error}", file=sys.stderr, flush=True)
 
     if args.once:
-        speak(args.once)
+        speak_line(args.once)
         return 0
 
-    # stdin читается отдельным потоком: пока звучит фраза, новые строки копятся в очереди,
-    # а озвучивается только самая свежая — при быстром сканировании подсказка не отстаёт.
-    import queue
-    import threading
+    # Проигрыватель: держит только самую свежую реплику, новую строку получает
+    # через `latest`, а прерывание — через `sd.stop()` из главного потока.
+    latest = {"line": None}
+    latest_lock = threading.Lock()
+    wake = threading.Event()
+    stopping = threading.Event()
+
+    def take_latest():
+        with latest_lock:
+            line = latest["line"]
+            latest["line"] = None
+            return line
+
+    def player():
+        while not stopping.is_set():
+            wake.wait(PLAYER_TICK)
+            wake.clear()
+            line = take_latest()
+            if line is None or stopping.is_set():
+                continue
+            speak_line(line)
+
+    def interrupt():
+        """Обрывает текущую фразу; если ничего не играет — безвредно."""
+        try:
+            sd.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+    player_thread = threading.Thread(target=player, daemon=True)
+    player_thread.start()
 
     lines = queue.Queue()
 
@@ -134,42 +156,55 @@ def main(argv):
 
     threading.Thread(target=reader, daemon=True).start()
 
-    while True:
-        line = lines.get()
-        if line is None:
-            break
+    try:
         while True:
-            try:
-                newer = lines.get_nowait()
-            except queue.Empty:
+            line = lines.get()
+            if line is None:
                 break
-            if newer is None:
-                lines.put(None)
+            # Пока играла фраза, в очереди могли накопиться строки — берём последнюю.
+            while True:
+                try:
+                    newer = lines.get_nowait()
+                except queue.Empty:
+                    break
+                if newer is None:
+                    lines.put(None)
+                    break
+                if newer.strip():
+                    line = newer
+            text = line.strip()
+            if not text:
+                continue
+            lowered = text.lower()
+            if lowered == "quit":
                 break
-            if newer.strip():
-                line = newer
-        text = line.strip()
-        if not text:
-            continue
-        if text.lower() == "quit":
-            break
-        if text.lower() == "__warmup__":
-            # прогрев: модель уже загружена, синтезируем тихо, чтобы первая подсказка была быстрой
-            try:
-                model.apply_tts(text="готово", speaker=args.speaker, sample_rate=SAMPLE_RATE)
-                print("прогрев завершён", flush=True)
-            except Exception as error:  # noqa: BLE001
-                print(f"прогрев: {error}", file=sys.stderr, flush=True)
-            continue
-        if text.lower() == "run":
-            for demo in (
-                "Программа запущена.",
-                "Найдено 15 файлов.",
-                "10 БУХ 8",
-            ):
-                speak(demo)
-            continue
-        speak(text)
+            if lowered == "__warmup__":
+                # прогрев: модель уже загружена, синтезируем тихо, чтобы первая
+                # подсказка была быстрой
+                try:
+                    model.apply_tts(text="готово", speaker=args.speaker, sample_rate=SAMPLE_RATE)
+                    print("прогрев завершён", flush=True)
+                except Exception as error:  # noqa: BLE001
+                    print(f"прогрев: {error}", file=sys.stderr, flush=True)
+                continue
+            if lowered == "run":
+                for demo in (
+                    "Программа запущена.",
+                    "Найдено 15 файлов.",
+                    "g:6408|n:10|r:БРАВО",
+                ):
+                    speak_line(demo)
+                continue
+            # Новая реплика: обрываем звук и подменяем ожидающую строку.
+            interrupt()
+            with latest_lock:
+                latest["line"] = text
+            wake.set()
+    finally:
+        stopping.set()
+        wake.set()
+        interrupt()
+        player_thread.join(timeout=5)
     return 0
 
 
