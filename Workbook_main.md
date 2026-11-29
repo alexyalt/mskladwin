@@ -76,7 +76,9 @@ Portable Windows-клиент МойСклада (порт Android-прилож�
 
 **Сборка и релиз.** Сборка ветки — [run 46259602815](https://github.com/alexyalt/mskladwin/actions/runs/46259602815)
 (success, коммит `62505a4`), артефакт `msklad-1.1.2-portable.exe` (69 МБ) и `SHA256SUMS.txt`.
-Release — [v1.1.2](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.2) с теми же ассетами.
+Release — [v1.1.2](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.2) с теми же ассетами; сборка по тегу —
+[run 46260235406](https://github.com/alexyalt/mskladwin/actions/runs/46260235406) (success). Контрольная сумма совпала
+с артефактом ветки — сборка воспроизводима.
 SHA-256 EXE: `e306dd860cfdf3c83327deed8f41c62d2e5a9cf56729b920180f3cd1c8e2c60a`.
 
 ## Открытые задачи на следующую итерацию
