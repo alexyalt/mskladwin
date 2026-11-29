@@ -167,7 +167,7 @@ buh_code
 
 ```bash
 npm install
-npm run dist      # dist/msklad-1.1.2-portable.exe
+npm run dist      # dist/msklad-1.1.3-portable.exe
 ```
 
 Прочие команды:
