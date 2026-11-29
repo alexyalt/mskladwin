@@ -17,6 +17,8 @@ Portable Windows-клиент МойСклада (порт Android-прилож�
 тесты и линт на `ubuntu-latest`, portable EXE на `windows-latest`, Release по тегу `v*`
 через `secrets.GITHUB_TOKEN`.
 
+Реализ 1.1.2 оформлен тегом `v1.1.2` на коммите ветки; `main` пока на 1.1.1 — merge отдельным шагом.
+
 ## История итераций
 
 ### 1.0.0 — portable EXE
@@ -71,6 +73,11 @@ Portable Windows-клиент МойСклада (порт Android-прилож�
 - **Прерывание речи.** Новая реплика вызывает `interrupt()` (`sd.stop()`) и подменяет ожидающую строку —
   старая фраза обрывается сразу. Проверено тестами протокола, на слух не проверялось.
 - Версия 1.1.2, 68 тестов (`buh`, `voice`, `tts-text`, `voice-code-mark`), CI не менялся.
+
+**Сборка и релиз.** Сборка ветки — [run 46259602815](https://github.com/alexyalt/mskladwin/actions/runs/46259602815)
+(success, коммит `62505a4`), артефакт `msklad-1.1.2-portable.exe` (69 МБ) и `SHA256SUMS.txt`.
+Release — [v1.1.2](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.2) с теми же ассетами.
+SHA-256 EXE: `e306dd860cfdf3c83327deed8f41c62d2e5a9cf56729b920180f3cd1c8e2c60a`.
 
 ## Открытые задачи на следующую итерацию
 
