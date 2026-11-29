@@ -181,6 +181,20 @@ Release создан самим workflow через `secrets.GITHUB_TOKEN`, PAT 
   `tts-text`, `tts_python play/samples`), линт `scripts/check-syntax.js`, CI не менялся.
 - Версия 1.1.4 → 1.1.5 в `package.json` / `package-lock.json`, README и ARCHITECTURE обновлены.
 
+**Сборка и релиз.** Линт (`36 файлов`) и 92 теста — локально; CI на коммите `946654f` —
+[run 46277600171](https://github.com/alexyalt/mskladwin/actions/runs/46277600171) (success).
+Тег `v1.1.5` на том же коммите, сборка по тегу —
+[run 46277866870](https://github.com/alexyalt/mskladwin/actions/runs/46277866870) (success).
+Release — [v1.1.5](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.5):
+`msklad-1.1.5-portable.exe` (71 309 492 байта) и `SHA256SUMS.txt`; описание дополнено вручную
+(автозаметки дают только ссылку на diff). SHA-256 EXE:
+`1460beffac992d9e3cd747d9891462f65a1f25198cc4a86a7db830266b610d99` — файл скачан из релиза и
+сверен с `SHA256SUMS.txt`, совпало. Прошлые релизы (`v1.0.0`…`v1.1.4`) не тронуты.
+
+**Merge в main не выполнялся** — по указанию работа идёт в ветке `feat/1.1.2-voice-code-mark`.
+Перед merge: перенести эту секцию в `Workbook_main.md` уже сделано (файл ведётся как main-ный),
+проверить раздел 14 в `ARCHITECTURE.md` (запись про 1.1.5) и прогнать сборку после слияния.
+
 ## Открытые задачи на следующую итерацию
 
 - **Проверка python/модели на экране настроек.** Сейчас при отсутствии `sileroTTS` озвучка
