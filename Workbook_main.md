@@ -194,7 +194,7 @@ Release — [v1.1.5](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.5):
 Перед merge: перенести эту секцию в `Workbook_main.md` уже сделано (файл ведётся как main-ный),
 проверить раздел 14 в `ARCHITECTURE.md` (запись про 1.1.5) и прогнать сборку после слияния.
 
-### 1.2.0 — офлайн-остатки на дату перемещения, сведение веток в main
+### 1.2.0 — офлайн-остатки на дату перемещения, сведение веток в main, релиз
 
 - **Остатки на дату документа.** При включении офлайна (и при «Синхронизировать» в офлайне)
   остатки обоих складов берутся на `moment` документа перемещения, а не на текущий момент:
@@ -214,8 +214,15 @@ Release — [v1.1.5](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.5):
   изменений упорядочен по версиям. Секретов в коде и workflow нет, артефактов сборки
   (`__pycache__`, EXE, логи) в git нет.
 - **Ветки.** `feat/1.1.2-voice-code-mark` сведена в `main`; `feat/1.0.0-windows-portable` и
-  `feat/1.1.1-buh-voice` уже полностью входили в `main` — удалены.
+  `feat/1.1.1-buh-voice` уже полностью входили в `main` — удалены. Удалены и локально, и на origin;
+  в репозитории осталась одна ветка `main`.
 - Тесты: 97 (+5 `snapshot-moment.test.js`), lint: 37 файлов.
+- **Релиз.** Тег `v1.2.0` на коммите `24dc990` (`main`). Сборка по тегу —
+  [run 46285146640](https://github.com/alexyalt/mskladwin/actions/runs/46285146640) (success);
+  сборка main до тега — [run 46284565886](https://github.com/alexyalt/mskladwin/actions/runs/46284565886) (success).
+  Release: [v1.2.0](https://github.com/alexyalt/mskladwin/releases/tag/v1.2.0), ассеты
+  `msklad-1.2.0-portable.exe` и `SHA256SUMS.txt`. Секреты в workflow — только `secrets.GITHUB_TOKEN`,
+  PAT в коде не хардкодится. Прошлые релизы (`v1.0.0`…`v1.1.5`) не тронуты.
 
 ## Открытые задачи на следующую итерацию
 
