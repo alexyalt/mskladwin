@@ -124,6 +124,10 @@ def main(argv):
         samples = apply_rate(audio.numpy().astype(np.float32), rate)
         if args.volume and args.volume != 1.0:
             samples = np.clip(samples * args.volume, -1.0, 1.0)
+        # Синтез и передискретизация небыстрые: новый код мог прийти уже после `sd.stop()`,
+        # и тогда эта проверка — последняя возможность не начинать устаревшую фразу.
+        if cancelled and cancelled():
+            return False
         sd.play(samples, SAMPLE_RATE)
         sd.wait()
         return True

@@ -90,3 +90,14 @@ test('tts_worker.py разбирает команду __stop__ до разбор
   // Команда идёт раньше ветки обычной реплики, иначе воркер попробует её прочитать.
   assert.ok(source.indexOf('lowered == "__stop__"') < source.indexOf('value = bump_serial()'));
 });
+
+test('tts_worker.py проверяет отмену прямо перед стартом звука', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'tts', 'tts_worker.py'), 'utf8');
+  const play = source.indexOf('sd.play(');
+  assert.ok(play > 0);
+  // Синтез и передискретизация идут дольше, чем живёт актуальный код: если проверка осталась
+  // только перед синтезом, `sd.stop()` успевает вхолостую и старое название всё равно звучит.
+  const guard = source.lastIndexOf('if cancelled and cancelled():', play);
+  assert.ok(guard > 0 && guard < play);
+  assert.ok(play - guard < 220);
+});
