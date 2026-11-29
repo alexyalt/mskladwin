@@ -148,7 +148,7 @@ SHA-256 EXE из релиза: `5ab4eb257938a3c610d65eb802c66cb5c93e0ac49d648b6f
 (success), сборка по тегу — [run 46269483896](https://github.com/alexyalt/mskladwin/actions/runs/46269483896) (success).
 Release создан самим workflow через `secrets.GITHUB_TOKEN`, PAT в workflow не прописан:
 [v1.1.4](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.4) — `msklad-1.1.4-portable.exe` (71 308 818 байт)
-и `SHA256SUMS.txt`. SHA-256 EXE: `e12aaafa049e3d7fba3af535acb703d26da1752509385c405548a0f36447939e` — скачан из релиза
+и `SHA256SUMS.txt`; описание релиза после CI дополнено вручную (автозаметки дают только ссылку на diff). SHA-256 EXE: `e12aaafa049e3d7fba3af535acb703d26da1752509385c405548a0f36447939e` — скачан из релиза
 и сверен с `SHA256SUMS.txt`, совпало. Прошлые релизы (`v1.0.0`…`v1.1.3`) не тронуты.
 
 **Merge в main не выполнялся** — по указанию релиз выпущен из ветки `feat/1.1.2-voice-code-mark`, ветка жива.
