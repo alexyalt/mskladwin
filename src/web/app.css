@@ -129,9 +129,11 @@ fieldset.extra legend { padding: 0 6px; color: var(--muted); font-size: 13px; }
 .voice-item .voice-name small { color: var(--muted); font-size: 12px; }
 .voice-tags { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .voice-item[open] > summary { border-bottom: 1px solid var(--line); margin-bottom: 6px; padding-bottom: 6px; }
-.voice-fields { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
-.voice-fields label.check { margin-top: 0; flex: 1 1 140px; }
-.voice-fields select { padding: 2px 4px; }
-label.rate { flex-direction: row; align-items: center; gap: 6px; margin-top: 0; font-size: 13px; color: var(--muted); }
+/* Поля пункта — сетка равных колонок: скорость и голос не переносятся на новую строку
+   поодиночке, а встают ровными столбцами и на узком экране просто сжимаются. */
+.voice-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 14px; align-items: center; }
+.voice-fields label.check { grid-column: 1 / -1; margin-top: 0; }
+.voice-fields select { padding: 2px 4px; max-width: 100%; }
+label.rate { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 6px; margin-top: 0; font-size: 13px; color: var(--muted); }
 label.rate input { width: 64px; padding: 2px 4px; }
 .hint.error { color: var(--error); }

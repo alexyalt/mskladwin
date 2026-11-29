@@ -187,6 +187,14 @@
     updateExtras();
   }
 
+  /** Короткая подпись голоса для свёрнутой строки: "aidar - мужской". */
+  function speakerLabel(value) {
+    for (var i = 0; i < VOICE_SPEAKERS.length; i += 1) {
+      if (VOICE_SPEAKERS[i].value === value) return VOICE_SPEAKERS[i].label;
+    }
+    return value;
+  }
+
   /** Подписи пунктов меню озвучки — те же имена, что в свёрнутом виде. */
   var VOICE_LABELS = {
     code: 'Код товара',
@@ -320,7 +328,7 @@
       var rate = details.querySelector('input[data-rate]');
       parts.push('скорость ' + (rate && rate.value ? rate.value : '1'));
       var speaker = details.querySelector('select[data-speaker]');
-      if (speaker && speaker.value) parts.push(speaker.value);
+      if (speaker && speaker.value) parts.push(speakerLabel(speaker.value));
       tag.textContent = parts.join(' · ');
     });
   }
