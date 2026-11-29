@@ -220,6 +220,10 @@ class BuhBook {
       exists: false,
       error: '',
       encoding: 'utf8',
+      // Есть ли в таблице количества. Файл только с перечнем кодов — сверка
+      // «по факту наличия»: его нельзя переписывать, иначе в него добавятся
+      // пустые scan_qty/buh_left и бухгалтерия получит другой файл.
+      quantitative: false,
     };
   }
 
@@ -241,6 +245,7 @@ class BuhBook {
       exists: true,
       error: '',
       encoding: parsed.encoding || 'utf8',
+      quantitative: parsed.rows.some((row) => row.qty !== 0),
     };
   }
 
@@ -280,6 +285,7 @@ class BuhBook {
       file: this.filePath ? path.basename(this.filePath) : '',
       exists: this.state.exists === true,
       rows: this.state.rows.length,
+      quantitative: this.state.quantitative === true,
       error: this.state.error || '',
     };
   }
@@ -292,6 +298,11 @@ class BuhBook {
     return this.state.index.get(key) || null;
   }
 
+  /** Есть ли код в таблице. Сверка «по факту наличия» ничего не пишет в файл. */
+  has(code) {
+    return Boolean(this.find(code));
+  }
+
   /**
    * Отмечает отсканированное количество: `scan_qty += quantity`,
    * склад добавляется один раз, `buh_left` пересчитывается.
@@ -301,6 +312,10 @@ class BuhBook {
   record(rawCode, quantity, storeName = '') {
     const row = this.find(rawCode);
     if (!row) return null;
+    if (!this.state.quantitative) {
+      // Таблица — перечень кодов без количеств: писать в неё нечего и некуда.
+      return { code: row.code, qty: row.qty, scanned: null, left: null, stocks: [], error: this.state.error || '' };
+    }
     const amount = toNumber(quantity);
     if (Number.isFinite(amount) && amount !== 0) row.scanned += amount;
     const store = String(storeName == null ? '' : storeName).trim();

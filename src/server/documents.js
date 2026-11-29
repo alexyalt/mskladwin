@@ -295,6 +295,8 @@ class DocumentRepository {
       docType: doc.type,
       productName: strOf(product, 'name') || '',
       productCode: strOf(product, 'code') || '',
+      // Артикул карточки: по нему идёт сверка с БУ по наличию (`buh-check.js`).
+      productArticle: strOf(product, 'article') || '',
       productHref,
       quantity,
       uom,

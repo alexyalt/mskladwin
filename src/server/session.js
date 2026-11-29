@@ -18,6 +18,7 @@ const { DocumentType, DOC, LIMITS, M } = require('./model');
 const { ApiError, createClient } = require('./moysklad');
 const { DocumentRepository } = require('./documents');
 const offline = require('./offline');
+const { markFor } = require('./buh-check');
 const { JsonFile } = require('./store');
 const { Journal } = require('./journal');
 const { formatQuantity, withUom, parseQuantity, formatTime } = require('./format');
@@ -211,6 +212,21 @@ class Session {
     }
   }
 
+  /**
+   * Маркер сверки по наличию: БРАВО / СИГМА / ОШИБКА БРАВО или '' (сверка выключена).
+   * Ошибки таблицы не мешают сканированию.
+   */
+  buhMark(added) {
+    const book = this.buh();
+    if (!book) return '';
+    try {
+      return markFor(added.productArticle, book);
+    } catch (error) {
+      console.error('[buh]', error.message);
+      return '';
+    }
+  }
+
   /** Снятие офлайн-скана с очереди возвращает количество в таблицу БУ (склады не трогаем). */
   buhUndo(entry) {
     if (!entry.buhCode) return;
@@ -389,6 +405,7 @@ class Session {
       docType: type,
       productName: item.name,
       productCode: item.code,
+      productArticle: item.article || '',
       productHref: item.href,
       quantity,
       uom: item.uom,
@@ -400,6 +417,7 @@ class Session {
 
   onAdded(added) {
     this.recordScan(added);
+    const buhMark = this.buhMark(added);
     this.result = {
       kind: 'success',
       docType: added.docType,
@@ -408,8 +426,13 @@ class Session {
       codeLine: `код: ${added.productCode}`,
       line: resultLine(added),
       // «БУХ {buh_left}» — выводится после строки результата, только если код найден в CSV.
-      buhLine: added.buh ? `БУХ ${formatQuantity(added.buh.left)}` : '',
-      buhLeft: added.buh ? added.buh.left : null,
+      // Если в CSV только коды (без количеств), остатка нет — строку не выводим,
+      // иначе на экране появилось бы ложное «БУХ 0».
+      buhLine: added.buh && Number.isFinite(added.buh.left) ? `БУХ ${formatQuantity(added.buh.left)}` : '',
+      buhLeft: added.buh && Number.isFinite(added.buh.left) ? added.buh.left : null,
+      // Сверка с БУ по наличию: «БРАВО» / «СИГМА» / «ОШИБКА БРАВО» (см. buh-check.js).
+      buhMark,
+      markLine: buhMark,
       // Остаток на исходном складе после операции — для голосовой подсказки.
       stockLeft: Number.isFinite(added.sourceAfter) ? added.sourceAfter : null,
       offline: this.offline,
