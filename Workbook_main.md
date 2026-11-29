@@ -104,7 +104,22 @@ SHA-256 EXE: `e306dd860cfdf3c83327deed8f41c62d2e5a9cf56729b920180f3cd1c8e2c60a`.
 - **Прочее.** В `.gitignore` добавлены `__pycache__/` и `*.pyc` — папка `src/tts/__pycache__/`
   попадала под `git add`.
 
-**Сборка и релиз.** RELEASE_PLACEHOLDER
+**Сборка и релиз.** Сборка ветки — [run 46265770824](https://github.com/alexyalt/mskladwin/actions/runs/46265770824)
+(success, коммит `30f6d03`): линт и 74 теста на `ubuntu-latest` (15 с), portable EXE на
+`windows-latest` (2 мин 45 с). Сборка по тегу — [run 46265783262](https://github.com/alexyalt/mskladwin/actions/runs/46265783262)
+(success), Release создан самим workflow через `secrets.GITHUB_TOKEN`, PAT не использовался.
+Release — [v1.1.3](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.3), ассеты
+`msklad-1.1.3-portable.exe` (68 МБ) и `SHA256SUMS.txt`; описание релиза дополнено вручную после CI.
+Прошлые релизы `v1.0.0` / `v1.0.1` / `v1.1.1` / `v1.1.2` не тронуты.
+
+SHA-256 EXE из релиза: `5ab4eb257938a3c610d65eb802c66cb5c93e0ac49d648b6ff5a0223fa9b15ab7` — скачан
+и сверен с `SHA256SUMS.txt`, совпало.
+
+**Побайтовой воспроизводимости сборки нет:** EXE из сборки ветки (`4d8c3e33…`, 71 305 172 байта)
+и из сборки по тегу (`5ab4eb25…`, 71 305 171 байт) отличаются. Значит, `electron-builder` в
+`portable` вкладывает в файл что-то от запуска (время/временные пути). Для 1.1.2 в журнале была
+запись про совпадение сумм — на 1.1.3 она не подтверждается, авторитетна сумма из релиза.
+Отдельной задачей: посмотреть `SOURCE_DATE_EPOCH` / флаги детерминизма, если это понадобится.
 
 ## Открытые задачи на следующую итерацию
 
