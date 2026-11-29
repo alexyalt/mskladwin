@@ -14,6 +14,9 @@
  *   `assortment` в ответе нет;
  * - товар без движения на складе в отчёт не попадает, а отрицательный остаток
  *   (пересорт) сервер отдаёт — поэтому фильтр `qty > 0` обязателен в коде;
+ * - `report/stock/all` принимает `moment=ГГГГ-ММ-ДД чч:мм:сс` в filter — остатки на
+ *   момент времени (формат с `T` даёт 412, код 1035); офлайн-снимок берётся на дату
+ *   документа перемещения;
  * - `expand` поддерживается не везде: на 400 запрос повторяется без раскрытия,
  *   имя склада дочитывается `entity/store/{id}`;
  * - `uom` у товара — meta-ссылка без имени, имя берётся из `entity/uom`.
@@ -73,6 +76,15 @@ function uuidOf(href) {
   const clean = String(href || '').split('?')[0];
   const parts = clean.split('/');
   return parts[parts.length - 1] || clean;
+}
+
+/**
+ * Дата документа МойСклад (`moment`, `"2024-01-15 12:30:00.000"`) → значение для
+ * фильтра `report/stock/all` (`"2024-01-15 12:30:00"`). Пустая строка — дата неизвестна.
+ */
+function momentFilter(raw) {
+  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/.exec(String(raw || '').trim());
+  return match ? `${match[1]} ${match[2]}` : '';
 }
 
 /** Остаток из строки отчёта: обычно число `stock`, иногда объект с `value`. */
@@ -194,13 +206,14 @@ class DocumentRepository {
     const id = strOf(doc, 'id');
     if (!id) throw new ApiError(this.notFound(type));
     const name = strOf(doc, 'name') || '';
+    const moment = momentFilter(strOf(doc, 'moment'));
     const store = await this.storeRef(doc, 'sourceStore', type, true);
     if (!DOC[type].hasTarget) {
       const single = await this.storeRef(doc, 'store', type, true);
-      return { type, id, name, store: single, target: null };
+      return { type, id, name, moment, store: single, target: null };
     }
     const target = await this.storeRef(doc, 'targetStore', type, false);
-    return { type, id, name, store, target };
+    return { type, id, name, moment, store, target };
   }
 
   /** Склад документа: имя из раскрытого объекта, иначе отдельным запросом. */
@@ -379,12 +392,13 @@ class DocumentRepository {
    * номенклатуру не догружаем ни при каких условиях — в рабочей базе тысячи
    * товаров и много складов.
    */
-  async stockRows(storeHref) {
+  async stockRows(storeHref, moment = '') {
     const result = new Map();
+    const filter = moment ? `store=${storeHref};moment=${moment}` : `store=${storeHref}`;
     let offset = 0;
     for (;;) {
       const report = await this.api.stock({
-        filter: `store=${storeHref}`,
+        filter,
         offset,
         limit: LIMITS.PAGE_LIMIT,
       });
@@ -471,14 +485,16 @@ class DocumentRepository {
 
   /**
    * Собирает локальную копию остатков для работы без сети.
-   * Остатки берём только по двум складам перемещения — источнику и цели.
+   * Остатки берём только по двум складам перемещения — источнику и цели — и на дату
+   * документа перемещения (`moment`), а не на текущий момент.
    */
   async loadSnapshot(move, supply, loss) {
     const target = move.target;
     if (!target) throw new ApiError('В перемещении не указан целевой склад');
 
-    const sourceRows = await this.stockRows(move.store.href);
-    const targetRows = await this.stockRows(target.href);
+    const moment = await this.moveMoment(move);
+    const sourceRows = await this.stockRows(move.store.href, moment);
+    const targetRows = await this.stockRows(target.href, moment);
 
     // Позиции документов корректировки тоже держим в индексе: товар может быть
     // в документе, но уже отсутствовать в остатках склада.
@@ -527,6 +543,7 @@ class DocumentRepository {
       moveId: move.id,
       moveName: move.name,
       savedAt: Date.now(),
+      stockMoment: moment,
       sourceName: move.store.name,
       targetName: target.name,
       sourceCount: items.filter((item) => item.sourceQty > EPS).length,
@@ -536,6 +553,22 @@ class DocumentRepository {
       items,
       pending: [],
     };
+  }
+
+  /**
+   * Актуальная дата перемещения: документ перечитывается, т.к. дату могли поменять
+   * после открытия, а сохранённые ранее `docs` поля `moment` не содержат. Если
+   * перечитать не удалось — берётся известная дата, иначе остатки на текущий момент.
+   */
+  async moveMoment(move) {
+    try {
+      const fresh = await this.api.document(DOC[move.type || DocumentType.MOVE].apiName, move.id, undefined);
+      const moment = momentFilter(strOf(fresh, 'moment'));
+      if (moment) return moment;
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+    }
+    return momentFilter(move.moment);
   }
 
   // -------- выгрузка очереди
@@ -663,6 +696,7 @@ module.exports = {
   DocumentRepository,
   // чистые хелперы — используются тестами
   uuidOf,
+  momentFilter,
   hrefOf,
   metaTypeOf,
   objOf,

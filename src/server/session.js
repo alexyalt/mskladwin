@@ -70,8 +70,10 @@ class OfflineStore {
   }
 
   save(snapshot) {
-    const { items, pending, moveId, moveName, savedAt, sourceName, targetName } = snapshot;
-    this._patch({ snapshot: { moveId, moveName, savedAt, sourceName, targetName, items, pending } });
+    const { items, pending, moveId, moveName, savedAt, stockMoment, sourceName, targetName } = snapshot;
+    this._patch({
+      snapshot: { moveId, moveName, savedAt, stockMoment, sourceName, targetName, items, pending },
+    });
   }
 
   /** Убирает остатки, но не очередь: неотправленные позиции терять нельзя. */
@@ -680,10 +682,13 @@ class Session {
 
   summaryLines() {
     const live = offline.effective(this.snapshot);
-    return [
+    const lines = [
       M.offlineSummary(live.sourceName, live.sourceCount, formatQuantity(live.sourceTotal)),
       M.offlineSummary(live.targetName, live.targetCount, formatQuantity(live.targetTotal)),
     ];
+    const moment = formatMoment(this.snapshot.stockMoment);
+    if (moment) lines.push(M.offlineStockMoment(moment));
+    return lines;
   }
 
   applyOffline(on) {
@@ -775,6 +780,12 @@ class Session {
 
 function hasData(snapshot) {
   return Boolean(snapshot && snapshot.moveId && snapshot.savedAt > 0);
+}
+
+/** `ГГГГ-ММ-ДД чч:мм:сс` → `ДД.ММ.ГГГГ чч:мм`; пусто, если дата не задана. */
+function formatMoment(moment) {
+  const match = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})/.exec(String(moment || ''));
+  return match ? `${match[3]}.${match[2]}.${match[1]} ${match[4]}` : '';
 }
 
 function str(value, fallback) {
