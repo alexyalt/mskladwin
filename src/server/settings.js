@@ -11,7 +11,7 @@
  */
 
 const { JsonFile } = require('./store');
-const { VOICE_SCENARIOS, DEFAULT_ORDER, ORDER_STEP, ORDER_MIN, ORDER_MAX } = require('./voice-scenarios');
+const { VOICE_SCENARIOS, VOICE_SPEAKERS, DEFAULT_ORDER, ORDER_STEP, ORDER_MIN, ORDER_MAX } = require('./voice-scenarios');
 // Тексты маркеров по умолчанию — из сверки, чтобы подсказка и настройки не разошлись.
 const { MARKS: MARK_TEXTS } = require('./buh-check');
 
@@ -45,6 +45,8 @@ const DEFAULTS = Object.freeze({
   voiceRates: {},
   // Порядок озвучки: номер на сценарий, меньше — раньше. Пусто — порядок списка сценариев.
   voiceOrder: {},
+  // Голос на сценарий: {name: 'aidar'}. Пусто — голос воркера (voiceSpeaker).
+  voiceSpeakers: {},
   // Свои тексты маркеров сверки вместо БРАВО / СИГМА / ОШИБКА БРАВО.
   markTexts: { ...MARK_TEXTS },
   voicePython: '',
@@ -113,6 +115,20 @@ function sanitizeOrder(value) {
 }
 
 /**
+ * Голоса по сценариям: только известные спикеры Silero, только известные сценарии.
+ * Пустое имя — «как в воркере», такой ключ не храним, чтобы файл не пух.
+ */
+function sanitizeSpeakers(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const speakers = {};
+  for (const name of VOICE_SCENARIOS) {
+    const speaker = String(value[name] == null ? '' : value[name]).trim();
+    if (VOICE_SPEAKERS.includes(speaker) && speaker) speakers[name] = speaker;
+  }
+  return speakers;
+}
+
+/**
  * Порядок по умолчанию: номера 10/20/30/40, но включённые сценарии нумеруются по своей
  * позиции в списке — так настройки без `voiceOrder` звучат ровно как раньше, до появления номеров.
  */
@@ -161,6 +177,7 @@ class SettingsStore {
     settings.voiceRates = sanitizeRates(raw.voiceRates);
     settings.voiceOrder = sanitizeOrder(raw.voiceOrder);
     if (Object.keys(settings.voiceOrder).length === 0) settings.voiceOrder = orderFromScenarios(settings.voiceScenarios);
+    settings.voiceSpeakers = sanitizeSpeakers(raw.voiceSpeakers);
     settings.markTexts = sanitizeMarkTexts(raw.markTexts);
     settings.password = this._decodePassword(raw);
     return settings;
@@ -196,6 +213,7 @@ class SettingsStore {
       voiceNameLength: sanitizeNameLength(payload.voiceNameLength),
       voiceRates: sanitizeRates(payload.voiceRates),
       voiceOrder: sanitizeOrder(payload.voiceOrder),
+      voiceSpeakers: sanitizeSpeakers(payload.voiceSpeakers),
       markTexts: sanitizeMarkTexts(payload.markTexts),
       voicePython: payload.voicePython || '',
       voiceModel: payload.voiceModel || '',
@@ -228,6 +246,7 @@ class SettingsStore {
       voiceNameLength: settings.voiceNameLength,
       voiceRates: { ...settings.voiceRates },
       voiceOrder: { ...settings.voiceOrder },
+      voiceSpeakers: { ...settings.voiceSpeakers },
       markTexts: { ...settings.markTexts },
       voicePython: settings.voicePython,
       voiceModel: settings.voiceModel,
@@ -257,6 +276,7 @@ module.exports = {
   sanitizeNameLength,
   sanitizeRates,
   sanitizeOrder,
+  sanitizeSpeakers,
   orderFromScenarios,
   sanitizeMarkTexts,
   MARK_TEXTS,

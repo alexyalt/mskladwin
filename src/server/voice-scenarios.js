@@ -23,6 +23,23 @@ const VOICE_LABELS = Object.freeze({
 });
 
 /**
+ * Голоса Silero v5_ru: один и тот же файл модели, разные спикеры. Пустое имя — голос
+ * воркера (`--speaker`, по умолчанию baya), его и оставляем выбором по умолчанию.
+ * Порядок — как в меню настроек: сначала женские, потом мужские.
+ */
+const VOICE_SPEAKERS = Object.freeze(['', 'baya', 'aidar', 'kseniya', 'xenia', 'eugene']);
+
+/** Подписи голосов для интерфейса: по ним видно, мужской он или женский. */
+const VOICE_SPEAKER_LABELS = Object.freeze({
+  '': 'как в воркере (baya)',
+  baya: 'baya — женский',
+  aidar: 'aidar — мужской',
+  kseniya: 'kseniya — женский',
+  xenia: 'xenia — женский',
+  eugene: 'eugene — мужской',
+});
+
+/**
  * Шаг номеров по умолчанию: 10, 20, 30, 40. С запасом, чтобы вставить пункт
  * между соседями (например 15), не перенумеровывая остальные.
  */
@@ -37,4 +54,13 @@ const DEFAULT_ORDER = Object.freeze({
   mark: 40,
 });
 
-module.exports = { VOICE_SCENARIOS, VOICE_LABELS, ORDER_STEP, ORDER_MIN, ORDER_MAX, DEFAULT_ORDER };
+module.exports = {
+  VOICE_SCENARIOS,
+  VOICE_LABELS,
+  VOICE_SPEAKERS,
+  VOICE_SPEAKER_LABELS,
+  ORDER_STEP,
+  ORDER_MIN,
+  ORDER_MAX,
+  DEFAULT_ORDER,
+};

@@ -16,6 +16,11 @@
  * Числа в текст переводит сам воркер (`num2words`), поэтому сюда можно передавать
  * уже готовую строку. Произносится только то, что пришло в сегментах.
  *
+ * У каждого сегмента своя скорость и свой голос: `g@1.2~aidar:6408`. Голос сегмента
+ * перекрывает голос воркера (`--speaker`), поэтому первая фраза может звучать мужским
+ * голосом, а продолжение — женским. Прерывание чужой фразы — забота воркера: он
+ * обрывает звук по новой строке (см. `src/tts/tts_worker.py`).
+ *
  * Все ошибки здесь не критичны: нет python, нет модели, нет аудиоустройства —
  * сканирование продолжает работать, причина остаётся в `status()`.
  */
@@ -30,6 +35,8 @@ const MAX_TEXT = 300;
 const VOICE_MODES = Object.freeze(['n', 'd', 'g', 'r']);
 /** Разделитель сегментов одной реплики (воркер произносит их подряд). */
 const SEGMENT_SEPARATOR = '|';
+/** Допустимое имя голоса Silero в префиксе сегмента: буквы, цифры, дефис, подчёркивание. */
+const SPEAKER_RE = /^[A-Za-z0-9_-]{1,24}$/;
 /** Границы скорости речи: 0.5 — вдвое медленнее, 2.0 — вдвое быстрее. */
 const RATE_MIN = 0.5;
 const RATE_MAX = 2.0;
@@ -53,8 +60,14 @@ function clampRate(value) {
   return Math.round(clamped * 100) / 100;
 }
 
+/** Голос из настроек: имя silero-спикера, иначе пустая строка («голос воркера»). */
+function clampSpeaker(value) {
+  const text = String(value == null ? '' : value).trim();
+  return SPEAKER_RE.test(text) ? text : '';
+}
+
 /**
- * Сегмент фразы → часть строки протокола: `g:6408`, `g@1.2:6408`, `n:10`.
+ * Сегмент фразы → часть строки протокола: `g:6408`, `g@1.2:6408`, `g@1.2~aidar:6408`, `n:10`.
  * @param {string|{mode?: string, text?: string, rate?: number}} segment
  * @returns {string}
  */
@@ -65,10 +78,13 @@ function segmentText(segment) {
     const text = cleanText(segment.text).replace(/\|/g, ' ');
     if (!text) return '';
     const rate = clampRate(segment.rate);
-    // Скорость — на каждый сегмент своя: `g@1.2:6408`. Без пометки — 1.0, и режим n
-    // в этом случае пишется без префикса, как раньше (совместимость протокола).
-    if (rate && Math.abs(rate - 1) > 0.001) return `${mode}@${rate}:${text}`;
-    return mode === 'n' ? text : `${mode}:${text}`;
+    // Скорость и голос — на каждый сегмент свои: `g@1.2~aidar:6408`. Без пометок — 1.0
+    // и голос воркера, и режим n в этом случае пишется без префикса, как раньше
+    // (совместимость протокола).
+    const speaker = clampSpeaker(segment.speaker);
+    const prefix = `${mode}${rate && Math.abs(rate - 1) > 0.001 ? `@${rate}` : ''}${speaker ? `~${speaker}` : ''}`;
+    if (prefix === mode) return mode === 'n' ? text : `${mode}:${text}`;
+    return `${prefix}:${text}`;
   }
   return cleanText(segment).replace(/\|/g, ' ');
 }
@@ -266,5 +282,7 @@ module.exports = {
   VOICE_MODES,
   RATE_MIN,
   RATE_MAX,
+  SPEAKER_RE,
   clampRate,
+  clampSpeaker,
 };

@@ -12,6 +12,9 @@
  * а интерфейс после звука успешного скана просит её озвучить (`/api/voice/say`), поэтому
  * голос всегда звучит ПОСЛЕ сигнала, а не наперегонки с ним.
  *
+ * Голоса (settings.voiceSpeakers): у каждого сценария свой спикер Silero, поэтому первая
+ * фраза может звучать мужским голосом, а остальные — женским. Пусто — голос воркера.
+ *
  * Сценарии (settings.voiceScenarios): включённые произносятся в порядке номеров
  * (settings.voiceOrder, меньше — раньше), при равных номерах — в порядке списка:
  * - `code`  — «Код товара»: код МойСклад (он напечатан на этикетке) по группам цифр:
@@ -31,7 +34,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { Voice, clampRate } = require('./voice');
+const { Voice, clampRate, clampSpeaker } = require('./voice');
 const { formatQuantity } = require('./format');
 
 /** Сколько символов названия товара произносить по умолчанию. */
@@ -51,14 +54,15 @@ function spokenNumber(value) {
  * Сегменты фразы для успешного скана: режим чтения цифр + текст (+ скорость).
  * @param {object} result `session.result` со `code`, `name`, `stockLeft`, `buhLeft`, `buhMark`
  * @param {string[]} scenarios включённые сценарии
- * @param {{nameLength?: number, rates?: object, order?: object}} [options] длина названия,
- *   скорости и номера порядка по сценариям
- * @returns {Array<{mode: string, text: string, rate?: number}>}
+ * @param {{nameLength?: number, rates?: object, order?: object, speakers?: object}} [options]
+ *   длина названия, скорость, номер порядка и голос по сценариям
+ * @returns {Array<{mode: string, text: string, rate?: number, speaker?: string}>}
  */
 function buildSegments(result, scenarios, options = {}) {
   if (!result || result.kind !== 'success' || result.error) return [];
   const list = orderedScenarios(Array.isArray(scenarios) ? scenarios : [], options && options.order);
   const rates = options && options.rates && typeof options.rates === 'object' ? options.rates : {};
+  const speakers = options && options.speakers && typeof options.speakers === 'object' ? options.speakers : {};
   const nameLength = nameLengthOf(options && options.nameLength);
   const segments = [];
   // Подсказку настраивают под свой порядок работы: сначала номера из настроек,
@@ -67,7 +71,11 @@ function buildSegments(result, scenarios, options = {}) {
     const segment = segmentFor(scenario, result, nameLength);
     if (!segment) continue;
     const rate = clampRate(rates[scenario]);
-    segments.push(rate && Math.abs(rate - 1) > 0.001 ? { ...segment, rate } : segment);
+    // Голос — как скорость: своя пометка на сегмент, пусто — голос воркера.
+    const speaker = clampSpeaker(speakers[scenario]);
+    if (rate && Math.abs(rate - 1) > 0.001) segment.rate = rate;
+    if (speaker) segment.speaker = speaker;
+    segments.push(segment);
   }
   return segments;
 }
@@ -184,7 +192,7 @@ class VoiceHints {
     this.exists = options.exists || ((file) => fs.existsSync(file));
     this.voice = options.voice || new Voice({ scriptPath: options.scriptPath || defaultScriptPath(), exists: this.exists });
     this.scenarios = [];
-    this.phraseOptions = { nameLength: DEFAULT_NAME_LENGTH, rates: {}, order: {} };
+    this.phraseOptions = { nameLength: DEFAULT_NAME_LENGTH, rates: {}, order: {}, speakers: {} };
     this.config = { python: '', model: '', speaker: '' };
     this.signature = '';
   }
@@ -209,6 +217,7 @@ class VoiceHints {
       nameLength: settings.voiceNameLength,
       rates: settings.voiceRates && typeof settings.voiceRates === 'object' ? { ...settings.voiceRates } : {},
       order: settings.voiceOrder && typeof settings.voiceOrder === 'object' ? { ...settings.voiceOrder } : {},
+      speakers: settings.voiceSpeakers && typeof settings.voiceSpeakers === 'object' ? { ...settings.voiceSpeakers } : {},
     };
     const enabled = this.scenarios.length > 0;
     const config = this.configFor(settings);

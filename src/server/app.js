@@ -217,6 +217,7 @@ function createApp(options) {
       if (body.voiceNameLength !== undefined) next.voiceNameLength = body.voiceNameLength;
       if (body.voiceRates !== undefined) next.voiceRates = body.voiceRates;
       if (body.voiceOrder !== undefined) next.voiceOrder = body.voiceOrder;
+      if (body.voiceSpeakers !== undefined) next.voiceSpeakers = body.voiceSpeakers;
       if (body.markTexts !== undefined) next.markTexts = body.markTexts;
       settings.save(next);
       if (voice) {

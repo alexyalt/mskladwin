@@ -16,6 +16,10 @@
 быстрее. Без пометки — 1.0. Диапазон ограничен 0.5…2.0, некорректное значение
 игнорируется.
 
+Голос тоже задаётся на сегмент: `g@1.2~aidar:6408` — фраза этим сегментом читается
+голосом aidar, остальные — голосом воркера (`--speaker`). Так первая фраза может
+звучать мужским голосом, а продолжение — женским. Без пометки — голос воркера.
+
 Части фразы разделяются «|» и произносятся подряд, одной репликой:
 
     g:6408|n:10|r:БРАВО     → «шестьдесят четыре ноль восемь, десять, БРАВО»
@@ -65,7 +69,8 @@ DIGIT_WORDS = (
 )
 
 NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
-MODE_RE = re.compile(r"^([ndgr])(?:@(\d{1,3}(?:[.,]\d+)?))?:(.*)$", re.S)
+# Префикс сегмента: режим, необязательные скорость (`@1.2`) и голос (`~aidar`).
+MODE_RE = re.compile(r"^([ndgr])(?:@(\d{1,3}(?:[.,]\d+)?))?(?:~([A-Za-z0-9_-]{1,24}))?:(.*)$", re.S)
 RATE_MIN = 0.5
 RATE_MAX = 2.0
 NON_DIGIT_RE = re.compile(r"[^0-9]")
@@ -203,7 +208,7 @@ def parse_rate(value):
 
 
 def parse_line(line):
-    """Строка протокола → [(mode, text, rate), ...]. Пустые части пропускаются."""
+    """Строка протокола → [(mode, text, rate, speaker), ...]. Пустые части пропускаются."""
     segments = []
     for chunk in str(line if line is not None else "").split(SEGMENT_SEPARATOR):
         chunk = chunk.strip()
@@ -211,11 +216,11 @@ def parse_line(line):
             continue
         match = MODE_RE.match(chunk)
         if match:
-            body = match.group(3).strip()
+            body = match.group(4).strip()
             if body:
-                segments.append((match.group(1), body, parse_rate(match.group(2))))
+                segments.append((match.group(1), body, parse_rate(match.group(2)), match.group(3) or None))
         else:
-            segments.append((DEFAULT_MODE, chunk, None))
+            segments.append((DEFAULT_MODE, chunk, None, None))
     return segments
 
 
@@ -278,11 +283,14 @@ def self_check_render():
 def self_check_protocol():
     """Проверка разбора строки протокола: режим, скорость, текст."""
     cases = {
-        "g:6408": [("g", "6408", None)],
-        "g@1.2:6408": [("g", "6408", 1.2)],
-        "g@0,9:6408|n:10": [("g", "6408", 0.9), ("n", "10", None)],
-        "r@3:БРАВО": [("r", "БРАВО", 2.0)],
-        "10": [("n", "10", None)],
+        "g:6408": [("g", "6408", None, None)],
+        "g@1.2:6408": [("g", "6408", 1.2, None)],
+        "g@0,9:6408|n:10": [("g", "6408", 0.9, None), ("n", "10", None, None)],
+        "r@3:БРАВО": [("r", "БРАВО", 2.0, None)],
+        # Голос на сегмент: «10» мужским, «БРАВО» — голосом воркера.
+        "n~aidar:10|n:БРАВО": [("n", "10", None, "aidar"), ("n", "БРАВО", None, None)],
+        "g@1.1~baya:6408": [("g", "6408", 1.1, "baya")],
+        "10": [("n", "10", None, None)],
         "": [],
     }
     failed = 0
@@ -309,6 +317,8 @@ if __name__ == "__main__":
     if "--check" in sys.argv[1:]:
         sys.exit(self_check_groups() or self_check_render() or self_check_protocol())
     for raw in sys.stdin:
-        for mode, text, rate in parse_line(raw):
+        for mode, text, rate, speaker in parse_line(raw):
             suffix = f" @{rate}" if rate is not None else ""
+            if speaker:
+                suffix += f" ~{speaker}"
             print(f"{mode}{suffix}\t{render(mode, text)}")

@@ -13,6 +13,15 @@
 не дожидаясь конца синтеза. Устаревшие строки, накопившиеся за время
 воспроизведения, отбрасываются — озвучивается только самая свежая.
 
+Кроме `sd.stop()` у каждой реплики есть номер (`serial`): фраза состоит из нескольких
+сегментов и предложений, и перед каждым следующим воркер сверяет номер. Как только
+пришёл новый код, номер меняется — остаток старой реплики (в том числе длинное
+название товара) уже не доигрывается.
+
+Голос можно задать на сегмент строки протокола (`g@1.2~aidar:6408`), поэтому первая
+фраза может звучать мужским голосом, а продолжение — женским. Общий голос воркера
+задаётся `--speaker`.
+
 Сам синтез — это torch и sounddevice, которые лежат рядом с EXE (в папке
 `sileroTTS`), а не внутри него: скрипт только пользуется ими.
 
@@ -102,26 +111,41 @@ def main(argv):
         positions = np.linspace(0.0, samples.size - 1, new_length)
         return np.interp(positions, np.arange(samples.size), samples).astype(np.float32)
 
-    def speak_text(text, rate=None):
+    def speak_text(text, rate=None, speaker=None, cancelled=None):
+        """Синтез → скорость → воспроизведение. False, если реплику отменили по ходу."""
         if not text.strip():
-            return
-        audio = model.apply_tts(text=text, speaker=args.speaker, sample_rate=SAMPLE_RATE)
+            return True
+        if cancelled and cancelled():
+            return False
+        audio = model.apply_tts(text=text, speaker=speaker or args.speaker, sample_rate=SAMPLE_RATE)
+        # Синтез небыстрый: пока он шёл, мог прийти новый код — тогда играть уже нечего.
+        if cancelled and cancelled():
+            return False
         samples = apply_rate(audio.numpy().astype(np.float32), rate)
         if args.volume and args.volume != 1.0:
             samples = np.clip(samples * args.volume, -1.0, 1.0)
         sd.play(samples, SAMPLE_RATE)
         sd.wait()
+        return True
 
-    def speak_line(line):
-        """Одна строка протокола: сегменты через «|» произносятся подряд."""
-        for mode, text, rate in tts_text.parse_line(line):
+    def speak_line(line, cancelled=None):
+        """Одна строка протокола: сегменты через «|» произносятся подряд.
+
+        `cancelled` спрашивается перед каждым предложением, поэтому новая реплика
+        обрывает старую на середине, а не после последнего слова.
+        """
+        for mode, text, rate, speaker in tts_text.parse_line(line):
             prepared = tts_text.render(mode, text)
             if not prepared.strip():
                 continue
-            print(f"{prepared} @{rate}" if rate else prepared, flush=True)
+            label = f"{prepared} @{rate}" if rate else prepared
+            print(f"{label} ~{speaker}" if speaker else label, flush=True)
             for sentence in split_into_sentences(prepared):
+                if cancelled and cancelled():
+                    return
                 try:
-                    speak_text(sentence, rate)
+                    if not speak_text(sentence, rate, speaker, cancelled):
+                        return
                 except Exception as error:  # noqa: BLE001 — одна фраза не должна ронять воркер
                     print(f"ошибка воспроизведения: {error}", file=sys.stderr, flush=True)
 
@@ -131,25 +155,35 @@ def main(argv):
 
     # Проигрыватель: держит только самую свежую реплику, новую строку получает
     # через `latest`, а прерывание — через `sd.stop()` из главного потока.
-    latest = {"line": None}
+    latest = {"line": None, "serial": 0}
     latest_lock = threading.Lock()
     wake = threading.Event()
     stopping = threading.Event()
+    # Номер реплики: пока он не менялся, фразу доигрываем; пришёл новый код — номер вырос,
+    # и speak_line выходит на ближайшей проверке.
+    serial = {"value": 0}
+
+    def bump_serial():
+        with latest_lock:
+            serial["value"] += 1
+            return serial["value"]
 
     def take_latest():
+        """Самая свежая строка вместе с её номером (или (None, 0))."""
         with latest_lock:
             line = latest["line"]
+            value = latest["serial"]
             latest["line"] = None
-            return line
+            return line, value
 
     def player():
         while not stopping.is_set():
             wake.wait(PLAYER_TICK)
             wake.clear()
-            line = take_latest()
+            line, value = take_latest()
             if line is None or stopping.is_set():
                 continue
-            speak_line(line)
+            speak_line(line, lambda stale=value: stale != serial["value"])
 
     def interrupt():
         """Обрывает текущую фразу; если ничего не играет — безвредно."""
@@ -209,10 +243,13 @@ def main(argv):
                 ):
                     speak_line(demo)
                 continue
-            # Новая реплика: обрываем звук и подменяем ожидающую строку.
+            # Новая реплика: сначала новый номер (старая фраза увидит его на проверке),
+            # потом обрыв звука и подмена ожидающей строки.
+            value = bump_serial()
             interrupt()
             with latest_lock:
                 latest["line"] = text
+                latest["serial"] = value
             wake.set()
     finally:
         stopping.set()
