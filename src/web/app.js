@@ -181,6 +181,7 @@
     $('f-mark-noarticle').value = markTexts.noArticle || '';
     $('f-mark-orphan').value = markTexts.orphan || '';
     $('f-voice-name-length').value = settings.voiceNameLength == null ? 30 : settings.voiceNameLength;
+    $('f-journal-limit').value = settings.journalLimit == null ? 200 : settings.journalLimit;
     $('f-voice-python').value = settings.voicePython || '';
     $('f-voice-model').value = settings.voiceModel || '';
     $('f-voice-speaker').value = settings.voiceSpeaker || '';
@@ -368,6 +369,7 @@
       buhFile: $('f-buh-file').value,
       voiceScenarios: selectedScenarios(),
       voiceNameLength: parseInt($('f-voice-name-length').value, 10) || 0,
+      journalLimit: parseInt($('f-journal-limit').value, 10) || 0,
       voiceRates: selectedRates(),
       voiceOrder: selectedOrder(),
       voiceSpeakers: selectedSpeakers(),
@@ -786,6 +788,8 @@
     $('f-voice-model').addEventListener('change', saveExtras);
     $('f-voice-speaker').addEventListener('change', saveExtras);
     $('f-voice-name-length').addEventListener('change', saveExtras);
+    // Лимит журнала сохраняем сразу: его меняют, не закрывая экран настроек.
+    $('f-journal-limit').addEventListener('change', saveExtras);
     voiceBoxes().forEach(function (box) {
       box.addEventListener('change', saveExtras);
     });
