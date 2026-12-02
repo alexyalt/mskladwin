@@ -253,9 +253,34 @@ function exportText(pending) {
   return exportRows(pending).join('\n');
 }
 
+/**
+ * Список остатков склада из локальной копии для подбора товара по названию (офлайн).
+ * `side` — `source` (склад-источник) или `target` (целевой склад перемещения).
+ * Количество — живое, с учётом всей очереди. Нулевые и отрицательные остатки не показываются.
+ * Сортировка по наименованию, без учёта регистра.
+ */
+function stockRows(snapshot, side) {
+  const target = side === 'target';
+  return (snapshot.items || [])
+    .map((item) => {
+      const quantity = target ? targetQty(snapshot, item.href) : sourceQty(snapshot, item.href);
+      return {
+        href: item.href,
+        code: item.code,
+        name: item.name,
+        uom: item.uom,
+        quantity,
+        quantityText: formatQuantity(quantity),
+      };
+    })
+    .filter((row) => row.quantity > EPS)
+    .sort((a, b) => a.name.localeCompare(b.name, 'ru', { sensitivity: 'base' }));
+}
+
 module.exports = {
   emptySnapshot,
   normalizeSnapshot,
+  stockRows,
   recompute,
   sourceEffect,
   targetEffect,

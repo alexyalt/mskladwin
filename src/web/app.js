@@ -127,7 +127,112 @@
     }, 2500);
   }
 
-  // ------------------------------------------------------------------ экраны
+  // ------------------------------------------------------------------ остатки склада (офлайн)
+
+  var stockRowsAll = [];
+
+  /**
+   * Названия складов в шапке. В офлайне каждое название — кнопка, открывающая остатки склада.
+   * Строится через DOM (textContent), без вставки HTML из данных склада.
+   */
+  function renderStores(current, offline) {
+    var box = $('doc-stores');
+    box.textContent = '';
+    if (!current) return;
+    var parts = [{ side: 'source', name: current.store }];
+    if (current.target) parts.push({ side: 'target', name: current.target });
+    parts.forEach(function (part, index) {
+      if (index > 0) box.appendChild(document.createTextNode(' → '));
+      if (offline && part.name) {
+        var link = document.createElement('button');
+        link.type = 'button';
+        link.className = 'store-link';
+        link.setAttribute('data-side', part.side);
+        link.title = 'Остатки склада в офлайн-копии';
+        link.textContent = part.name;
+        box.appendChild(link);
+      } else {
+        box.appendChild(document.createTextNode(part.name || ''));
+      }
+    });
+  }
+
+  function openStock(side) {
+    api('POST', '/api/offline/stock', { side: side })
+      .then(function (data) {
+        stockRowsAll = data.rows || [];
+        $('stock-title').textContent =
+          (side === 'target' ? 'Целевой склад' : 'Исходный склад') + (data.title ? ': ' + data.title : '');
+        $('stock-filter').value = '';
+        renderStockList();
+        if (!$('stock-dialog').open) $('stock-dialog').showModal();
+        setTimeout(function () {
+          $('stock-filter').focus();
+        }, 0);
+      })
+      .catch(function (error) {
+        toast(error.message);
+      });
+  }
+
+  function stockMatches(row, query) {
+    if (!query) return true;
+    return row.name.toLowerCase().indexOf(query) >= 0;
+  }
+
+  function renderStockList() {
+    var query = $('stock-filter').value.trim().toLowerCase();
+    var list = $('stock-list');
+    list.textContent = '';
+    var shown = stockRowsAll.filter(function (row) {
+      return stockMatches(row, query);
+    });
+    $('stock-count').textContent = shown.length + ' из ' + stockRowsAll.length;
+    if (shown.length === 0) {
+      var empty = document.createElement('div');
+      empty.className = 'stock-empty';
+      empty.textContent = stockRowsAll.length === 0 ? 'Остатков на складе нет' : 'Ничего не найдено';
+      list.appendChild(empty);
+      return;
+    }
+    shown.forEach(function (row) {
+      var item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'stock-row';
+      item.setAttribute('role', 'option');
+      item.title = 'Подставить код ' + row.code;
+      var code = document.createElement('span');
+      code.className = 'stock-code';
+      code.textContent = row.code;
+      var name = document.createElement('span');
+      name.className = 'stock-name';
+      name.textContent = row.name;
+      var qty = document.createElement('span');
+      qty.className = 'stock-qty';
+      qty.textContent = row.quantityText + (row.uom ? ' ' + row.uom : '');
+      item.appendChild(code);
+      item.appendChild(name);
+      item.appendChild(qty);
+      item.addEventListener('click', function () {
+        pickStock(row.code);
+      });
+      list.appendChild(item);
+    });
+  }
+
+  /** Код выбранной позиции — в поле ввода кода; окно закрывается, фокус на поле. */
+  function pickStock(code) {
+    $('code-input').value = code;
+    $('stock-dialog').close();
+    $('code-input').focus();
+  }
+
+  function closeStock() {
+    $('stock-dialog').close();
+  }
+
+  // ------------------------------------------------------------------ экран работы
+
 
   function show(name) {
     screen = name;
@@ -841,6 +946,13 @@
     $('export-copy').addEventListener('click', copyExport);
     $('export-save').addEventListener('click', saveExport);
     $('export-dialog').addEventListener('close', focusCode);
+    $('stock-filter').addEventListener('input', renderStockList);
+    $('stock-close').addEventListener('click', closeStock);
+    $('stock-dialog').addEventListener('close', focusCode);
+    $('doc-stores').addEventListener('click', function (e) {
+      var link = e.target.closest ? e.target.closest('.store-link') : null;
+      if (link && state && state.offline) openStock(link.getAttribute('data-side'));
+    });
     $('clear-journal').addEventListener('click', clearJournal);
 
     // Форма ввода: Enter/Tab разбирает scanner.js, кнопка «Ввод» — тот же путь, что Enter.
