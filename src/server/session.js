@@ -20,7 +20,7 @@ const { DocumentRepository } = require('./documents');
 const offline = require('./offline');
 const { presenceKind, markText } = require('./buh-check');
 const { JsonFile } = require('./store');
-const { Journal } = require('./journal');
+const { Journal, limitOf } = require('./journal');
 const { formatQuantity, withUom, parseQuantity, formatTime } = require('./format');
 const { BuhBook } = require('./buh');
 
@@ -149,9 +149,31 @@ class Session {
     this.result = { kind: 'idle' };
     this.syncing = false;
 
-    const stored = this.journal.load();
+    // Лимит журнала живёт в настройках (`journalLimit`), а не в коде — держим его рядом с записями.
+    this.journalMax = limitOf(this.settings.load().journalLimit);
+    const stored = this.journal.load(this.journalMax);
     this.entries = stored.entries;
     this.nextSeq = Math.max(stored.nextSeq, (this.entries[0] ? this.entries[0].seq : 0) + 1);
+  }
+
+  /** Сколько последних операций журнала хранить — значение из настроек. */
+  journalLimit() {
+    return this.journalMax;
+  }
+
+  /**
+   * Перечитывает лимит журнала из настроек: его меняют на экране настроек, не перезапуская программу.
+   * Если лимит уменьшили, лишние записи уходят из памяти и с диска сразу, чтобы счётчик в интерфейсе
+   * и `journal.json` не разошлись.
+   */
+  applyJournalLimit() {
+    const limit = limitOf(this.settings.load().journalLimit);
+    if (limit === this.journalMax) return;
+    this.journalMax = limit;
+    if (this.entries.length > limit) {
+      this.entries.length = limit;
+      this.persistJournal();
+    }
   }
 
   // ------------------------------------------------------------ состояние для UI
@@ -326,6 +348,8 @@ class Session {
     this.move = move;
     this.docs = { ...this.offlineStore.docs(), [DocumentType.MOVE]: move };
     this.offline = settings.offlineMode === true;
+    // Настройки могли поменять на экране, пока документы были закрыты, — лимит перечитываем.
+    this.applyJournalLimit();
     this.snapshot = this.offlineStore.load();
     // Остатки, оставшиеся с прошлого офлайна, не нужны: при включении они грузятся заново.
     if (!this.offline && this.snapshot.pending.length === 0 && hasData(this.snapshot)) {
@@ -735,7 +759,7 @@ class Session {
       offline: this.offline,
       buhCode: added.buhCode || '',
     });
-    if (this.entries.length > LIMITS.JOURNAL_LIMIT) this.entries.length = LIMITS.JOURNAL_LIMIT;
+    if (this.entries.length > this.journalMax) this.entries.length = this.journalMax;
     this.persistJournal();
   }
 
@@ -762,7 +786,7 @@ class Session {
   }
 
   persistJournal() {
-    this.journal.save(this.entries, this.nextSeq);
+    this.journal.save(this.entries, this.nextSeq, this.journalMax);
   }
 
   fail(message) {

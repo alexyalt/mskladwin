@@ -11,6 +11,7 @@
  */
 
 const { JsonFile } = require('./store');
+const { LIMITS } = require('./model');
 const { VOICE_SCENARIOS, VOICE_SPEAKERS, DEFAULT_ORDER, ORDER_STEP, ORDER_MIN, ORDER_MAX } = require('./voice-scenarios');
 // Тексты маркеров по умолчанию — из сверки, чтобы подсказка и настройки не разошлись.
 const { MARKS: MARK_TEXTS } = require('./buh-check');
@@ -23,6 +24,14 @@ const RATE_MIN = 0.5;
 const RATE_MAX = 2.0;
 /** Длина своего текста маркера: дальше не прочитать ни на экране, ни на бегу. */
 const MARK_TEXT_MAX = 60;
+/**
+ * Максимум операций журнала: по умолчанию 200, границы — из `LIMITS`. Настройка одна на оба режима:
+ * в офлайне журнал показывает ещё и то, что ждёт синхронизации, отдельного лимита там не нужно.
+ */
+const DEFAULT_JOURNAL_LIMIT = LIMITS.JOURNAL_LIMIT;
+const JOURNAL_LIMIT_MIN = LIMITS.JOURNAL_MIN;
+const JOURNAL_LIMIT_MAX = LIMITS.JOURNAL_MAX;
+
 /** Тексты маркеров сверки по умолчанию (`MARKS`), в настройках их можно заменить своими. */
 
 const DEFAULTS = Object.freeze({
@@ -34,6 +43,8 @@ const DEFAULTS = Object.freeze({
   printServer: '',
   internalBarcodesOnly: false,
   offlineMode: false,
+  // Сколько последних операций хранит журнал; лимит тот же в офлайне — там журнал это очередь на отправку.
+  journalLimit: DEFAULT_JOURNAL_LIMIT,
   // Сверка с бухгалтерским учётом по CSV. Имя файла — относительно каталога данных.
   buhEnabled: false,
   buhFile: '',
@@ -83,6 +94,13 @@ function sanitizeNameLength(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return DEFAULT_NAME_LENGTH;
   return Math.max(0, Math.min(NAME_LENGTH_MAX, Math.trunc(number)));
+}
+
+/** Лимит журнала: целое в пределах 20…5000. Мусор, ноль и пустое поле — значение по умолчанию. */
+function sanitizeJournalLimit(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return DEFAULT_JOURNAL_LIMIT;
+  return Math.max(JOURNAL_LIMIT_MIN, Math.min(JOURNAL_LIMIT_MAX, Math.trunc(number)));
 }
 
 /** Скорости по сценариям: только известные ключи и только 0.5…2.0. */
@@ -171,6 +189,7 @@ class SettingsStore {
     }
     settings.internalBarcodesOnly = raw.internalBarcodesOnly === true;
     settings.offlineMode = raw.offlineMode === true;
+    settings.journalLimit = sanitizeJournalLimit(raw.journalLimit);
     settings.buhEnabled = raw.buhEnabled === true;
     settings.voiceScenarios = sanitizeScenarios(raw.voiceScenarios);
     settings.voiceNameLength = sanitizeNameLength(raw.voiceNameLength);
@@ -207,6 +226,7 @@ class SettingsStore {
       printServer: payload.printServer || '',
       internalBarcodesOnly: payload.internalBarcodesOnly === true,
       offlineMode: payload.offlineMode === true,
+      journalLimit: sanitizeJournalLimit(payload.journalLimit),
       buhEnabled: payload.buhEnabled === true,
       buhFile: payload.buhFile || '',
       voiceScenarios: sanitizeScenarios(payload.voiceScenarios),
@@ -240,6 +260,7 @@ class SettingsStore {
       printServer: settings.printServer,
       internalBarcodesOnly: settings.internalBarcodesOnly,
       offlineMode: settings.offlineMode,
+      journalLimit: settings.journalLimit,
       buhEnabled: settings.buhEnabled,
       buhFile: settings.buhFile,
       voiceScenarios: settings.voiceScenarios.slice(),
@@ -274,6 +295,10 @@ module.exports = {
   VOICE_SCENARIOS,
   sanitizeScenarios,
   sanitizeNameLength,
+  sanitizeJournalLimit,
+  DEFAULT_JOURNAL_LIMIT,
+  JOURNAL_LIMIT_MIN,
+  JOURNAL_LIMIT_MAX,
   sanitizeRates,
   sanitizeOrder,
   sanitizeSpeakers,

@@ -220,11 +220,14 @@ function createApp(options) {
       }
       if (Array.isArray(body.voiceScenarios)) next.voiceScenarios = body.voiceScenarios;
       if (body.voiceNameLength !== undefined) next.voiceNameLength = body.voiceNameLength;
+      if (body.journalLimit !== undefined) next.journalLimit = body.journalLimit;
       if (body.voiceRates !== undefined) next.voiceRates = body.voiceRates;
       if (body.voiceOrder !== undefined) next.voiceOrder = body.voiceOrder;
       if (body.voiceSpeakers !== undefined) next.voiceSpeakers = body.voiceSpeakers;
       if (body.markTexts !== undefined) next.markTexts = body.markTexts;
       settings.save(next);
+      // Лимит журнала применяется сразу: если его уменьшили, лишние записи уходят из памяти и с диска.
+      session.applyJournalLimit();
       if (voice) {
         try {
           voice.apply(settings.load());
