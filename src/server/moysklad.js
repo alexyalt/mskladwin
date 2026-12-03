@@ -36,6 +36,15 @@ class ApiError extends Error {
   get rateLimited() {
     return this.status === 429;
   }
+
+  /**
+   * Исход запроса неизвестен: связь оборвалась, ответ не пришёл или сервер ответил 5xx.
+   * Такую строку очереди нельзя ни выбрасывать, ни отправлять повторно «вслепую» —
+   * следующая синхронизация сначала спрашивает сервер, не применилась ли позиция.
+   */
+  get unknown() {
+    return !this.status || this.status >= 500;
+  }
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -100,13 +109,34 @@ function httpMessage(status, body) {
 }
 
 /**
- * @param {{login: string, password: string, baseUrl?: string}} options
+ * Общий ограничитель темпа на процесс.
+ *
+ * Раньше `RateLimiter` создавался в каждом клиенте, а клиенты плодятся: открытие документов,
+ * поиск этикетки, печать. Две независимые цепочки дают 4 запроса в секунду вместо двух —
+ * сервер отвечает 429, клиент ждёт и повторяет, и со стороны это выглядит как «долго идёт
+ * соединение». Общий ограничитель держит суммарный темп по всем клиентам процесса.
+ */
+const sharedLimiter = new RateLimiter();
+
+/** `fetch` без таймаута висит бесконечно — ставим свой. */
+function timeoutSignal(ms) {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(ms);
+  }
+  return undefined;
+}
+
+const isTimeout = (error) =>
+  Boolean(error) && (error.name === 'TimeoutError' || error.name === 'AbortError');
+
+/**
+ * @param {{login: string, password: string, baseUrl?: string, limiter?: object, timeoutMs?: number}} options
  */
 function createClient(options) {
   const login = String(options.login || '');
   const password = String(options.password || '');
   const baseUrl = options.baseUrl || API_BASE;
-  const limiter = new RateLimiter();
+  const limiter = options.limiter || sharedLimiter;
   const auth =
     'Basic ' + Buffer.from(`${login}:${password}`, 'utf8').toString('base64');
 
@@ -132,14 +162,24 @@ function createClient(options) {
       payload = JSON.stringify(body);
     }
 
+    // Таймаут покрывает и чтение тела ответа: зависший сокет больше не держит очередь операций.
+    const timeoutMs =
+      options.timeoutMs || (method === 'GET' ? LIMITS.REQUEST_TIMEOUT_MS : LIMITS.WRITE_TIMEOUT_MS);
+    const timeoutMessage = () => M.requestTimeout(Math.round(timeoutMs / 1000));
+
     let response;
     try {
-      response = await fetch(url, { method, headers, body: payload });
+      response = await fetch(url, { method, headers, body: payload, signal: timeoutSignal(timeoutMs) });
     } catch (error) {
-      throw new ApiError(M.noConnection, { cause: error });
+      throw new ApiError(isTimeout(error) ? timeoutMessage() : M.noConnection, { cause: error });
     }
 
-    const text = await response.text();
+    let text;
+    try {
+      text = await response.text();
+    } catch (error) {
+      throw new ApiError(isTimeout(error) ? timeoutMessage() : M.noConnection, { cause: error });
+    }
     if (!response.ok) {
       throw new ApiError(httpMessage(response.status, text), {
         status: response.status,
@@ -190,4 +230,4 @@ function createClient(options) {
   };
 }
 
-module.exports = { createClient, ApiError, RateLimiter, httpMessage, API_BASE };
+module.exports = { createClient, ApiError, RateLimiter, httpMessage, API_BASE, sharedLimiter };

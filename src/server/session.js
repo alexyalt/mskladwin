@@ -673,6 +673,9 @@ class Session {
         const title =
           outcome.sent > 0 ? `${M.syncDone(outcome.sent)} · ${M.offlineLoaded(time)}` : `${M.syncNothing} · ${time}`;
         const summary = this.summaryLines();
+        // Подтверждение доставки: из очереди уходят только строки с позицией в документе.
+        if (outcome.sent > 0) summary.unshift(M.syncConfirmed(outcome.sent));
+        if (this.snapshot.unreadable > 0) summary.push(M.uploadUnreadable(this.snapshot.unreadable));
         this.saveSyncResult([title, ...summary]);
         this.result = { kind: 'synced', message: [title, ...summary].join('\n'), detail: '', error: false };
         return this.result;
@@ -689,7 +692,7 @@ class Session {
 
   async pushQueue() {
     const pending = this.snapshot.pending;
-    if (pending.length === 0) return { sent: 0, skipped: [], failed: [] };
+    if (pending.length === 0) return { sent: 0, skipped: [], failed: [], unconfirmed: [] };
     this.failedKeys = new Set();
     const outcome = await this.repository.pushPending(this.docs, pending, {
       onSent: (line) => {
@@ -697,12 +700,23 @@ class Session {
         this.offlineStore.save(this.snapshot);
         this.markSent(line.type, line.productHref);
       },
+      // Строка осталась в очереди, но метку «исход неизвестен» сняли: часть уже подтверждена.
+      onRetained: (line) => {
+        this.snapshot = offline.replaceLine(this.snapshot, line);
+        this.offlineStore.save(this.snapshot);
+      },
+      // Исход записи неизвестен: строка живёт до следующей сверки с документом.
+      onUnconfirmed: (line) => {
+        this.snapshot = offline.markUnconfirmed(this.snapshot, line);
+        this.offlineStore.save(this.snapshot);
+      },
     });
     this.failedKeys = new Set(outcome.failed.map((f) => keyOf(f.line.type, f.line.productHref)));
     return outcome;
   }
 
   reportLeftovers(outcome) {
+    const unconfirmed = outcome.unconfirmed || [];
     const lines = [];
     if (outcome.sent > 0) lines.push(M.syncDone(outcome.sent));
     if (outcome.skipped.length > 0) {
@@ -717,7 +731,11 @@ class Session {
         ),
       );
     }
-    const detail = outcome.failed[0] ? M.syncFailedReason(outcome.failed[0].reason) : this.pendingLeft();
+    if (unconfirmed.length > 0) lines.push(M.deliveryUnconfirmed(unconfirmed.length));
+    let detail;
+    if (outcome.failed[0]) detail = M.syncFailedReason(outcome.failed[0].reason);
+    else if (unconfirmed[0]) detail = unconfirmed[0].reason;
+    else detail = this.pendingLeft();
     this.stampSync();
     this.saveSyncResult([...lines, detail]);
     return this.syncFail(lines.join('\n'), detail);

@@ -39,7 +39,22 @@ function emptySnapshot() {
     targetTotal: 0,
     items: [],
     pending: [],
+    // Сколько строк очереди пришлось отбросить при чтении файла: они без ссылки на товар.
+    unreadable: 0,
   };
+}
+
+/**
+ * Метка «исход записи неизвестен»: `before` — сколько товара было в документе до отправки,
+ * `expect` — сколько должно было стать после. Читается из файла и с диска, поэтому
+ * нормализуется отдельно: старые снимки её не содержат.
+ */
+function normalizeDelivery(raw) {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const before = Number(raw.before);
+  const expect = Number(raw.expect);
+  if (!Number.isFinite(before) || !Number.isFinite(expect) || expect <= 0) return undefined;
+  return { before, expect };
 }
 
 /** Приводит загруженный из файла объект к полной форме: старые данные не должны ломать экран. */
@@ -63,9 +78,14 @@ function normalizeSnapshot(raw) {
           targetQty: Number(item.targetQty) || 0,
         }))
     : [];
-  const pending = Array.isArray(raw.pending)
-    ? raw.pending
-        .filter((line) => line && DOC[line.type] && typeof line.productHref === 'string')
+  const rawPending = Array.isArray(raw.pending) ? raw.pending : [];
+  // Строки с известным типом, но без ссылки на товар: отправить их нечем, но и молча терять нельзя —
+  // счётчик уходит в итог синхронизации (`M.uploadUnreadable`).
+  const unreadable = rawPending.filter(
+    (line) => line && DOC[line.type] && !(typeof line.productHref === 'string' && line.productHref),
+  ).length;
+  const pending = rawPending
+        .filter((line) => line && DOC[line.type] && typeof line.productHref === 'string' && line.productHref)
         .map((line) => ({
           type: line.type,
           productHref: line.productHref,
@@ -73,9 +93,11 @@ function normalizeSnapshot(raw) {
           name: String(line.name || ''),
           quantity: Number(line.quantity) || 0,
           uom: String(line.uom || ''),
+          // Метка «исход записи неизвестен»: сколько товара было в документе до отправки и сколько
+          // должно было стать после. Живёт до первой сверки с документом (`settleDelivery`).
+          delivery: normalizeDelivery(line.delivery),
         }))
-        .filter((line) => line.quantity > EPS)
-    : [];
+        .filter((line) => line.quantity > EPS);
   const snapshot = {
     ...base,
     moveId: String(raw.moveId || ''),
@@ -86,6 +108,7 @@ function normalizeSnapshot(raw) {
     targetName: String(raw.targetName || ''),
     items,
     pending,
+    unreadable,
   };
   return recompute(snapshot);
 }
@@ -201,7 +224,37 @@ function withoutPendingType(snapshot, type, href, quantity) {
 }
 
 /**
- * Переносит операцию из очереди в базовый остаток: сервер её уже принял,
+ * Помечает строку очереди как «исход отправки неизвестен».
+ *
+ * Запись могла примениться на сервере (таймаут/обрыв случился после `PUT`), поэтому повторная
+ * отправка вслепую задвоила бы товар. Следующая синхронизация сначала спросит документ.
+ */
+function markUnconfirmed(snapshot, line) {
+  const pending = (snapshot.pending || []).map((existing) =>
+    existing.type === line.type && existing.productHref === line.productHref
+      ? { ...existing, delivery: normalizeDelivery(line.delivery) }
+      : existing,
+  );
+  return { ...snapshot, pending };
+}
+
+/**
+ * Обновляет строку очереди после сверки: количество и, если `line.delivery` пуст, снимает метку
+ * «исход неизвестен» — строку дальше отправляем обычным порядком.
+ */
+function replaceLine(snapshot, line) {
+  const pending = (snapshot.pending || []).map((existing) => {
+    if (existing.type !== line.type || existing.productHref !== line.productHref) return existing;
+    const next = { ...existing, quantity: line.quantity };
+    const delivery = normalizeDelivery(line.delivery);
+    if (delivery) next.delivery = delivery;
+    else delete next.delivery;
+    return next;
+  });
+  return recompute({ ...snapshot, pending });
+}
+
+/** Переносит операцию из очереди в базовый остаток: сервер её уже принял,
  * поэтому она больше не должна учитываться как неотправленная.
  */
 function baked(snapshot, line) {
@@ -295,6 +348,9 @@ module.exports = {
   withoutPending,
   withoutPendingType,
   baked,
+  markUnconfirmed,
+  replaceLine,
+  normalizeDelivery,
   findItem,
   exportRows,
   exportText,

@@ -106,6 +106,21 @@ function quantityInDocument(docJson, productHref) {
 }
 
 /**
+ * Подтверждение доставки по ответу на запись (`PUT` возвращает документ).
+ *
+ * Верим только положительному признаку: если в ответе есть позиции с количествами и нашего
+ * товара там меньше ожидаемого — запись не применилась. Пустой ответ или позиции без `quantity`
+ * означают «сверить нечем»: строка тогда остаётся в очереди, но повторно вслепую не уйдёт,
+ * потому что подтверждения нет только в одну сторону — недостача очевидна, а избыток нет.
+ */
+function confirmWrite(docJson, productHref, expected) {
+  const rows = rowsOf(objOf(docJson, 'positions'));
+  if (rows.length === 0) return true;
+  if (!rows.some((position) => typeof position.quantity === 'number')) return true;
+  return quantityInDocument(docJson, productHref) + EPS >= expected;
+}
+
+/**
  * Новый массив позиций документа с добавленным количеством товара.
  * Дубли одной и той же позиции сворачиваются в первую строку, иначе товар
  * попадает в документ несколько раз.
@@ -275,6 +290,8 @@ class DocumentRepository {
     const uom = await this.uomName(objOf(product, 'uom'));
 
     const docJson = await this.api.document(DOC[doc.type].apiName, doc.id, 'positions');
+    // Количество товара, которое уже стоит в документе: база для подтверждения записи.
+    const beforeQty = quantityInDocument(docJson, productHref);
     const applied = docJson.applicable === true;
     // В проведённом документе позиции уже учтены в остатках, в непроведённом — нет.
     const notYetInStock = applied ? 0 : quantityInDocument(docJson, productHref);
@@ -302,7 +319,23 @@ class DocumentRepository {
     }
 
     const positions = mergePosition(docJson, product, productHref, quantity);
-    await this.api.updateDocument(DOC[doc.type].apiName, doc.id, { positions });
+
+    let updated;
+    try {
+      updated = await this.api.updateDocument(DOC[doc.type].apiName, doc.id, { positions });
+    } catch (error) {
+      /**
+       * Исход записи неизвестен (таймаут, обрыв, 5xx): позиция могла примениться. Отдаём
+       * ожидаемое количество наверх, чтобы очередь пометила строку и следующая синхронизация
+       * сначала спросила документ, а не отправляла её повторно вслепую.
+       */
+      if (error instanceof ApiError && error.unknown) {
+        error.delivery = { before: beforeQty, expect: beforeQty + quantity };
+      }
+      throw error;
+    }
+
+    const confirmed = confirmWrite(updated, productHref, beforeQty + quantity);
 
     return {
       docType: doc.type,
@@ -316,6 +349,8 @@ class DocumentRepository {
       sourceAfter,
       targetAfter,
       storeBefore,
+      // Сервер подтвердил позицию в документе ответом на запись; `false` — 200 без позиции.
+      confirmed,
     };
   }
 
@@ -583,12 +618,28 @@ class DocumentRepository {
    * отправленные строки к этому моменту сняты через `onSent`, повтор продолжит
    * с оставшихся. На 429 делаем паузу и повторяем строку.
    */
+  /**
+   * Выгрузка очереди в документы.
+   *
+   * Гарантия: строка уходит из очереди только тогда, когда сервер подтвердил, что позиция
+   * действительно есть в документе. Отсюда три исхода на строку:
+   *
+   * - `sent` — запись прошла и подтверждена ответом на запись (позиция есть в документе);
+   * - `failed` — отказ по существу (нет товара, не хватает остатка, 4xx) или 200 без позиции:
+   *   строка остаётся в очереди с причиной и уйдёт при следующей синхронизации;
+   * - `unconfirmed` — исход неизвестен (таймаут/5xx на записи или документ не прочитан):
+   *   строка остаётся в очереди с меткой `delivery`, и следующая синхронизация сначала сверяет
+   *   документ, а не отправляет повторно — иначе товар задвоится.
+   */
   async pushPending(docs, pending, hooks = {}) {
     const onProgress = hooks.onProgress || (() => {});
     const onSent = hooks.onSent || (() => {});
+    const onRetained = hooks.onRetained || (() => {});
+    const onUnconfirmed = hooks.onUnconfirmed || (() => {});
     let sent = 0;
     const skipped = [];
     const failed = [];
+    const unconfirmed = [];
 
     for (const type of SYNC_ORDER) {
       const lines = pending.filter((line) => line.type === type);
@@ -600,14 +651,42 @@ class DocumentRepository {
       }
       for (const line of lines) {
         onProgress(line);
+        let work = line;
+
+        // Прошлая отправка этой строки закончилась неизвестно — сначала спрашиваем документ.
+        if (work.delivery) {
+          const settled = await this.settleDelivery(doc, work);
+          if (!settled) {
+            unconfirmed.push({ line: work, reason: M.deliveryInFlight(1) });
+            onUnconfirmed(work);
+            continue;
+          }
+          if (settled.delivered > EPS) {
+            onSent({ ...work, quantity: settled.delivered });
+            sent += 1;
+          }
+          if (settled.remaining <= EPS) continue;
+          work = { ...work, quantity: settled.remaining, delivery: undefined };
+          // Подтверждённую часть запекаем, метку снимаем, остаток пойдёт обычной записью.
+          onRetained(work);
+        }
+
         let attempt = 0;
         for (;;) {
           try {
-            if (line.productHref) await this.addItemByHref(doc, line.productHref, line.quantity);
-            else await this.addItem(doc, line.code, line.quantity);
+            const result = work.productHref
+              ? await this.addItemByHref(doc, work.productHref, work.quantity)
+              : await this.addItem(doc, work.code, work.quantity);
+            if (result && result.confirmed === false) {
+              failed.push({
+                line: work,
+                reason: M.deliveryNotConfirmed(result.productName || work.name || work.code),
+              });
+              break;
+            }
             // Сразу сообщаем об отправленной строке: если следующая упадёт,
             // эта не уйдёт повторно.
-            onSent(line);
+            onSent(work);
             sent += 1;
             break;
           } catch (error) {
@@ -617,14 +696,49 @@ class DocumentRepository {
               await new Promise((resolve) => setTimeout(resolve, LIMITS.RATE_PAUSE_MS * attempt));
               continue;
             }
+            // Запись с неизвестным исходом: повторять нельзя, помечаем и оставляем в очереди.
+            // Проверяем ДО `abortsBatch`: сеть отвалилась уже после `PUT`, и выбросить ошибку наружу
+            // значило бы потерять метку — следующая синхронизация отправила бы строку вслепую.
+            if (error.delivery) {
+              const marked = { ...work, delivery: error.delivery };
+              unconfirmed.push({ line: marked, reason: error.message });
+              onUnconfirmed(marked);
+              break;
+            }
             if (error.abortsBatch) throw error;
-            failed.push({ line, reason: error.message });
+            failed.push({ line: work, reason: error.message });
             break;
           }
         }
       }
     }
-    return { sent, skipped, failed };
+    return { sent, skipped, failed, unconfirmed };
+  }
+
+  /**
+   * Сверка с документом строки, чья прошлая запись закончилась неизвестно.
+   *
+   * `delivery.expect` — сколько товара должно было стать в документе после той записи,
+   * `delivery.before` — сколько было до неё. Если сервер отдаёт не меньше `expect`, запись
+   * применилась: доставленным считаем `expect - before`, остальное (дописанное уже после)
+   * уйдёт отдельной записью.
+   *
+   * @returns {Promise<{delivered: number, remaining: number}|null>} `null` — документ не прочитан.
+   */
+  async settleDelivery(doc, line) {
+    const before = Number(line.delivery && line.delivery.before) || 0;
+    const expect = Number(line.delivery && line.delivery.expect) || 0;
+    let have;
+    try {
+      const docJson = await this.api.document(DOC[doc.type].apiName, doc.id, 'positions');
+      have = quantityInDocument(docJson, line.productHref);
+    } catch (error) {
+      if (error instanceof ApiError) return null;
+      throw error;
+    }
+    const delivered =
+      have + EPS >= expect ? Math.min(Math.max(expect - before, 0), line.quantity) : 0;
+    return { delivered, remaining: line.quantity - delivered };
   }
 
   // -------- единицы измерения
