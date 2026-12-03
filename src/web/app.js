@@ -529,11 +529,8 @@
     var current = docs[next.docType];
 
     $('doc-title').textContent = current ? current.title + ' № ' + current.name : '';
-    $('doc-stores').textContent = current
-      ? current.target
-        ? current.store + ' → ' + current.target
-        : current.store
-      : '';
+    // Названия складов: в офлайне каждое — кнопка, открывающая остатки склада по названию.
+    renderStores(current, next.offline);
 
     Array.prototype.forEach.call(document.querySelectorAll('#doc-group button'), function (b) {
       var type = b.getAttribute('data-doc');
@@ -946,9 +943,14 @@
     $('export-copy').addEventListener('click', copyExport);
     $('export-save').addEventListener('click', saveExport);
     $('export-dialog').addEventListener('close', focusCode);
-    $('stock-filter').addEventListener('input', renderStockList);
-    $('stock-close').addEventListener('click', closeStock);
-    $('stock-dialog').addEventListener('close', focusCode);
+    // Окно остатков склада: элементы обязательны, но если разметка разъедется с кодом,
+    // интерфейс не должен падать целиком (в 1.2.2 падал — окно открывалось пустым).
+    var stockFilter = $('stock-filter');
+    var stockClose = $('stock-close');
+    var stockDialog = $('stock-dialog');
+    if (stockFilter) stockFilter.addEventListener('input', renderStockList);
+    if (stockClose) stockClose.addEventListener('click', closeStock);
+    if (stockDialog) stockDialog.addEventListener('close', focusCode);
     $('doc-stores').addEventListener('click', function (e) {
       var link = e.target.closest ? e.target.closest('.store-link') : null;
       if (link && state && state.offline) openStock(link.getAttribute('data-side'));
@@ -1004,8 +1006,16 @@
   }
 
   function init() {
-    fillSpeakerOptions();
-    bind();
+    try {
+      fillSpeakerOptions();
+      bind();
+    } catch (error) {
+      // Все экраны в разметке скрыты, показывает их show(). Раньше исключение в bind()
+      // оставляло окно Electron пустым без единого сообщения — теперь причина на экране.
+      document.body.textContent =
+        'Не удалось отрисовать интерфейс: ' + (error && error.message ? error.message : String(error));
+      return;
+    }
     Promise.all([api('GET', '/api/info'), api('GET', '/api/state')])
       .then(function (results) {
         info = results[0];

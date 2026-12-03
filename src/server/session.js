@@ -554,6 +554,25 @@ class Session {
     return offline.exportText(this.offlineStore.load().pending);
   }
 
+  /**
+   * Остатки склада из локальной копии — для окна подбора товара по названию.
+   * Количество живое: учитывает очередь неотправленных офлайн-операций.
+   */
+  stockPicker(side) {
+    const target = side === 'target';
+    const snapshot = this.offlineStore.load();
+    if (!hasData(snapshot)) {
+      const error = new Error(M.offlineNoSnapshot);
+      error.status = 400;
+      throw error;
+    }
+    return {
+      side: target ? 'target' : 'source',
+      title: (target ? snapshot.targetName : snapshot.sourceName) || '',
+      rows: offline.stockRows(snapshot, target ? 'target' : 'source'),
+    };
+  }
+
   // ------------------------------------------------------------ офлайн и синхронизация
 
   setOffline(on) {
