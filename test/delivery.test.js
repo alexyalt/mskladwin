@@ -15,7 +15,7 @@ const assert = require('node:assert/strict');
 const offline = require('../src/server/offline');
 const { DocumentRepository } = require('../src/server/documents');
 const { ApiError } = require('../src/server/moysklad');
-const { DocumentType, M } = require('../src/server/model');
+const { DocumentType, LIMITS, M } = require('../src/server/model');
 
 const API = 'https://api.moysklad.ru/api/remap/1.2';
 const HREF = `${API}/entity/product/00000000-0000-4000-8000-000000000001`;
@@ -87,7 +87,9 @@ function makeApi(options = {}) {
     },
     async updateDocument(apiName, id, body) {
       state.writes += 1;
-      const mode = options.write || 'apply';
+      // `writes` — сценарий по вызовам (проверка сброса счётчика «неизвестных исходов»).
+      const seq = options.writes;
+      const mode = seq ? seq[Math.min(state.writes - 1, seq.length - 1)] : options.write || 'apply';
       if (mode === 'timeout') throw new ApiError(M.noConnection);
       if (mode === 'apply-timeout') {
         apply(body);
@@ -223,4 +225,28 @@ test('строки без ссылки на товар считаются, а н
   });
   assert.equal(snapshot.pending.length, 1);
   assert.equal(snapshot.unreadable, 1, 'строка с известным типом и без ссылки попадает в счётчик');
+});
+
+test('мёртвая сеть: прогон останавливается после серии «неизвестных исходов», а не молотит очередь', async () => {
+  const api = makeApi({ write: 'timeout' });
+  const lines = [line(1), line(2), line(3), line(4), line(5), line(6)];
+  const { outcome } = await push(api, lines);
+
+  assert.equal(api.state.writes, LIMITS.SYNC_STALL_LIMIT, 'попыток ровно столько, сколько разрешено до остановки');
+  assert.equal(outcome.unconfirmed.length, LIMITS.SYNC_STALL_LIMIT, 'каждая попытка оставила строку в очереди с меткой');
+  assert.match(outcome.stopped, /Выгрузка остановлена/, 'пользователю сказано, почему прогон прерван');
+  // Строки, до которых не дошли, не тронуты: они уйдут следующей синхронизацией как есть.
+  assert.equal(outcome.sent, 0);
+  assert.equal(outcome.failed.length, 0);
+});
+
+test('удачная запись сбрасывает счётчик: редкие обрывы не останавливают выгрузку', async () => {
+  const api = makeApi({ writes: ['timeout', 'apply'] });
+  const lines = [line(1), line(1), line(1), line(1), line(1)];
+  const { outcome } = await push(api, lines);
+
+  assert.equal(outcome.stopped, '', 'обрывы не подряд — прогон продолжается');
+  assert.equal(api.state.writes, 5, 'каждая строка получила свою попытку');
+  assert.equal(outcome.sent, 4, 'остальные записи прошли и подтверждены');
+  assert.equal(outcome.unconfirmed.length, 1, 'оборванная строка осталась в очереди с меткой');
 });

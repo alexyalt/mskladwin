@@ -692,7 +692,7 @@ class Session {
 
   async pushQueue() {
     const pending = this.snapshot.pending;
-    if (pending.length === 0) return { sent: 0, skipped: [], failed: [], unconfirmed: [] };
+    if (pending.length === 0) return { sent: 0, skipped: [], failed: [], unconfirmed: [], stopped: '' };
     this.failedKeys = new Set();
     const outcome = await this.repository.pushPending(this.docs, pending, {
       onSent: (line) => {
@@ -732,6 +732,7 @@ class Session {
       );
     }
     if (unconfirmed.length > 0) lines.push(M.deliveryUnconfirmed(unconfirmed.length));
+    if (outcome.stopped) lines.push(outcome.stopped);
     let detail;
     if (outcome.failed[0]) detail = M.syncFailedReason(outcome.failed[0].reason);
     else if (unconfirmed[0]) detail = unconfirmed[0].reason;

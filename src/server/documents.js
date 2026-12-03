@@ -336,7 +336,15 @@ class DocumentRepository {
     // В проведённом документе позиции уже учтены в остатках, в непроведённом — нет.
     const notYetInStock = applied ? 0 : quantityInDocument(docJson, productHref);
 
-    const storeStock = await this.stockOf(metaType, productHref, doc.store.href);
+    // Перемещению нужны остатки обоих складов сразу: берём их одним запросом
+    // (`report/stock/bystore`), остальным типам документов хватает отчёта по одному складу.
+    // Раньше перемещение стоило двух запросов на каждую строку очереди — на выгрузке
+    // в сотню строк это упиралось в лимит 2 запроса/сек и растягивалось на минуты.
+    const pair =
+      doc.type === DocumentType.MOVE
+        ? await this.stockPair(metaType, productHref, doc.store.href, doc.target ? doc.target.href : null)
+        : { source: await this.stockOf(metaType, productHref, doc.store.href), target: 0 };
+    const storeStock = pair.source;
     let storeBefore;
     if (doc.type === DocumentType.SUPPLY) storeBefore = storeStock + notYetInStock;
     else storeBefore = storeStock - notYetInStock;
@@ -346,7 +354,7 @@ class DocumentRepository {
     if (doc.type === DocumentType.MOVE) {
       if (quantity > storeBefore + EPS) throw new ApiError(M.insufficient(formatQuantity(Math.max(storeBefore, 0))));
       if (!doc.target) throw new ApiError('В перемещении не указан целевой склад');
-      const targetStock = (await this.stockOf(metaType, productHref, doc.target.href)) + notYetInStock;
+      const targetStock = pair.target + notYetInStock;
       sourceAfter = storeBefore - quantity;
       targetAfter = targetStock + quantity;
     } else if (doc.type === DocumentType.LOSS) {
@@ -452,6 +460,72 @@ class DocumentRepository {
   }
 
   // -------- остатки
+
+  /**
+   * Остаток товара сразу на нескольких складах одним запросом (`report/stock/bystore`):
+   * в ответе одна строка на товар и массив `stockByStore` со складами.
+   *
+   * В `report/stock/all` фильтр по двум складам невозможен, поэтому перемещение
+   * раньше требовало двух запросов на каждую строку очереди. Здесь — один.
+   * Если отчёт недоступен (версия API без `bystore`), возвращаем `null` и вызывающая
+   * сторона откатывается на `stockOf`.
+   *
+   * @returns {Promise<Map<string, number>|null>} href склада → остаток.
+   */
+  async stockByStores(metaType, productHref, storeHrefs) {
+    const key = metaType === 'variant' ? 'variant' : 'product';
+    // Клиент без этого метода — не ошибка: вызывающая сторона откатится на `stockOf`.
+    if (typeof this.api.bystore !== 'function') return null;
+    try {
+      const report = await this.api.bystore({ filter: `${key}=${productHref}`, limit: LIMITS.STOCK_BATCH_LIMIT });
+      const wanted = new Set(storeHrefs.filter(Boolean));
+      const result = new Map();
+      let sawField = false;
+      for (const row of rowsOf(report)) {
+        if (!Array.isArray(row.stockByStore)) continue;
+        sawField = true;
+        for (const store of row.stockByStore) {
+          const href = hrefOf(store);
+          if (!href || !wanted.has(href)) continue;
+          result.set(href, (result.get(href) || 0) + stockValue(store));
+        }
+      }
+      // Пустой ответ законен (остатка нет ни на одном складе), поэтому отличаем его
+      // от отказа по отсутствию самого поля: без `rows` или без единого `stockByStore`
+      // в непустом ответе считаем отчёт недоступным и откатываемся на `stockOf`.
+      // Иначе смена схемы отчёта молча давала бы «остаток 0» и ложное «недостаточно товара».
+      if (!Array.isArray(report && report.rows)) return null;
+      if (report.rows.length > 0 && !sawField) return null;
+      return result;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 400) return null;
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  /**
+   * Остатки на паре складов перемещения: один запрос, при отказе `bystore` — по одному.
+   *
+   * `report/stock/bystore` — единственный отчёт, где фильтр по двум складам заменён полем
+   * `stockByStore` в строке товара. Если сервер этот отчёт не отдал (старая версия API,
+   * отсутствует право), `stockByStores` возвращает `null` и мы откатываемся на два отдельных
+   * запроса `report/stock/all` — как было раньше, только медленнее.
+   *
+   * @returns {Promise<{source: number, target: number}>} остаток на исходном и целевом складе.
+   */
+  async stockPair(metaType, productHref, sourceHref, targetHref) {
+    const both = await this.stockByStores(metaType, productHref, [sourceHref, targetHref]);
+    if (both) {
+      return {
+        source: both.get(sourceHref) || 0,
+        target: targetHref ? both.get(targetHref) || 0 : 0,
+      };
+    }
+    const source = await this.stockOf(metaType, productHref, sourceHref);
+    const target = targetHref ? await this.stockOf(metaType, productHref, targetHref) : 0;
+    return { source, target };
+  }
 
   /** Остаток товара на складе (с учётом модификаций — через groupBy). */
   async stockOf(metaType, productHref, storeHref) {
@@ -685,10 +759,20 @@ class DocumentRepository {
     const skipped = [];
     const failed = [];
     const unconfirmed = [];
+    // Подряд идущие «неизвестные исходы»: каждый стоит одного таймаута записи, поэтому мёртвая
+    // сеть без счётчика перемалывала бы очередь по минуте на строку, ничего не отправляя.
+    // Дойдя до `SYNC_STALL_LIMIT`, останавливаем прогон: необработанные строки остаются
+    // в очереди нетронутыми — их не касались ни `onSent`, ни `onUnconfirmed`.
+    let stalled = 0;
+    let stopped = '';
+    const bumpStall = () => {
+      stalled += 1;
+      return stalled >= LIMITS.SYNC_STALL_LIMIT;
+    };
 
     this.docCache = new Map();
     try {
-      for (const type of SYNC_ORDER) {
+      perType: for (const type of SYNC_ORDER) {
         const lines = pending.filter((line) => line.type === type);
         if (lines.length === 0) continue;
         const doc = docs[type];
@@ -706,8 +790,13 @@ class DocumentRepository {
             if (!settled) {
               unconfirmed.push({ line: work, reason: M.deliveryInFlight(1) });
               onUnconfirmed(work);
+              if (bumpStall()) {
+                stopped = M.syncStopped(stalled);
+                break perType;
+              }
               continue;
             }
+            stalled = 0;
             if (settled.delivered > EPS) {
               onSent({ ...work, quantity: settled.delivered });
               sent += 1;
@@ -729,12 +818,14 @@ class DocumentRepository {
                   line: work,
                   reason: M.deliveryNotConfirmed(result.productName || work.name || work.code),
                 });
+                stalled = 0;
                 break;
               }
               // Сразу сообщаем об отправленной строке: если следующая упадёт,
               // эта не уйдёт повторно.
               onSent(work);
               sent += 1;
+              stalled = 0;
               break;
             } catch (error) {
               if (!(error instanceof ApiError)) throw error;
@@ -750,10 +841,15 @@ class DocumentRepository {
                 const marked = { ...work, delivery: error.delivery };
                 unconfirmed.push({ line: marked, reason: error.message });
                 onUnconfirmed(marked);
+                if (bumpStall()) {
+                  stopped = M.syncStopped(stalled);
+                  break perType;
+                }
                 break;
               }
               if (error.abortsBatch) throw error;
               failed.push({ line: work, reason: error.message });
+              stalled = 0;
               break;
             }
           }
@@ -762,7 +858,7 @@ class DocumentRepository {
     } finally {
       this.docCache = null;
     }
-    return { sent, skipped, failed, unconfirmed };
+    return { sent, skipped, failed, unconfirmed, stopped };
   }
 
   /**

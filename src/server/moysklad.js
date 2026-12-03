@@ -226,6 +226,16 @@ function createClient(options) {
     /** Справочник единиц измерения: `uom` у товара приходит только meta-ссылкой. */
     uoms: (limit = LIMITS.UOM_LIMIT) => request('GET', 'entity/uom', { query: { limit } }),
 
+    /**
+     * Отчёт об остатках по складам: одна строка на товар и массив `stockByStore`.
+     * Единственный способ узнать остаток сразу на двух складах одним запросом —
+     * фильтр `report/stock/all` по двум складам не поддерживает.
+     */
+    bystore: ({ filter, moment, offset = 0, limit = LIMITS.STOCK_BATCH_LIMIT }) =>
+      request('GET', 'report/stock/bystore', {
+        query: { filter, moment, offset, limit },
+      }),
+
     store: (id) => request('GET', `entity/store/${id}`),
   };
 }
