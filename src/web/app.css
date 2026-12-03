@@ -110,7 +110,10 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
 dialog h2 { font-size: 16px; margin-top: 0; }
 
 /* Остатки склада (офлайн): окно на всю ширину, список прокручивается, крестик справа вверху. */
-dialog.stock-dialog { width: 100vw; max-width: 100vw; height: 100vh; max-height: 100vh; margin: 0; border-radius: 0; padding: 12px 16px; display: flex; flex-direction: column; border: none; }
+dialog.stock-dialog { width: 100vw; max-width: 100vw; height: 100vh; max-height: 100vh; margin: 0; border-radius: 0; padding: 12px 16px; border: none; }
+/* display задаём только открытому окну: иначе авторский стиль перебивает встроенное
+   правило браузера `dialog:not([open]) { display: none }` и окно висит поверх экрана всегда. */
+dialog.stock-dialog[open] { display: flex; flex-direction: column; }
 .stock-head { display: flex; align-items: center; gap: 12px; }
 .stock-head h2 { margin: 0; flex: 1; }
 .dialog-close { font-size: 18px; line-height: 1; padding: 6px 12px; }

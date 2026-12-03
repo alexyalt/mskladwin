@@ -264,6 +264,18 @@
   </form>
 </dialog>
 
+<!-- Остатки склада (офлайн): полноэкранный список с поиском по названию. Выбор строки
+     подставляет код в поле сканирования. -->
+<dialog id="stock-dialog" class="stock-dialog" aria-labelledby="stock-title">
+  <div class="stock-head">
+    <h2 id="stock-title">Остатки склада</h2>
+    <button type="button" id="stock-close" class="dialog-close" title="Закрыть" aria-label="Закрыть">✕</button>
+  </div>
+  <input id="stock-filter" class="stock-filter" type="search" placeholder="Поиск по наименованию" autocomplete="off" spellcheck="false">
+  <p class="stock-count" id="stock-count"></p>
+  <div class="stock-list" id="stock-list" role="listbox" aria-label="Остатки склада"></div>
+</dialog>
+
 <div class="toast" id="toast" hidden></div>
 
 <script src="scanner.js"></script>

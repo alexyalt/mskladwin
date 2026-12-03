@@ -328,7 +328,17 @@ PATH. `asarUnpack: src/tts/**` — python не читает файлы из `app
 
 ## 14. Журнал изменений архитектуры
 
-- **1.2.2** — подбор товара по названию в офлайне: остатки склада из локальной копии (`offline.stockRows`, `session.offlineStock`, `POST /api/offline/stock`), окно с поиском, прокруткой и выбором кода; `package.json` 1.2.2.
+- **1.2.3** — исправление пустого окна и завершение подбора по названию: в 1.2.2 в `src/web/index.html`
+  не было разметки окна остатков, хотя `src/web/app.js` уже на неё ссылался — `bind()` падал на `null`,
+  `init()` не доходил до `show()`, и все скрытые экраны оставляли окно Electron пустым. Добавлены
+  `<dialog id="stock-dialog">` (`stock-title`, `stock-close`, `stock-filter`, `stock-count`, `stock-list`),
+  серверный метод `Session.stockPicker(side)` и маршрут `POST /api/offline/stock`; `display: flex`
+  у окна остатков задаётся только для `[open]` (иначе авторский стиль перебивает
+  `dialog:not([open]) { display: none }`). Привязка обработчиков больше не падает на отсутствующих
+  элементах, а исключение в `init()` выводится на экран вместо пустого окна. Тесты —
+  `test/web-dom.test.js` (сверка id в `app.js` и `index.html`) и `test/stock-picker-http.test.js`
+  (контракт маршрута); `package.json` 1.2.3.
+- **1.2.2** — подбор товара по названию в офлайне: остатки склада из локальной копии (`offline.stockRows`, `Session.stockPicker`, `POST /api/offline/stock`), окно с поиском, прокруткой и выбором кода; `package.json` 1.2.2.
 - **1.2.1** — лимит журнала перестал быть константой: `LIMITS.JOURNAL_LIMIT` заменён настройкой
   `journalLimit` (`src/server/settings.js`, умолчание 200, границы 20…5000, мусор в файле
   откатывается к умолчанию). `Journal.load/save` и `Session.recordScan` принимают лимит
