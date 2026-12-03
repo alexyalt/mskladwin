@@ -13,7 +13,7 @@ Portable Windows-клиент МойСклада (порт Android-прилож�
 
 ## Состояние
 
-**Версия 1.2.3** (`main`), артефакт `msklad-1.2.3-portable.exe`. Сборка — GitHub Actions:
+**Версия 1.3.0** (`main`), артефакт `msklad-1.3.0-portable.exe`. Сборка — GitHub Actions:
 тесты и линт на `ubuntu-latest`, portable EXE на `windows-latest`, Release по тегу `v*`
 через `secrets.GITHUB_TOKEN`. Все рабочие ветки сведены в `main` и удалены.
 Релиз — [v1.3.0](https://github.com/alexyalt/mskladwin/releases/tag/v1.3.0).
@@ -384,6 +384,14 @@ Release — [v1.1.5](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.5):
 - Тег `v1.3.0` — [run 47144706935](https://github.com/alexyalt/mskladwin/actions/runs/47144706935), success.
 - Release — [v1.3.0](https://github.com/alexyalt/mskladwin/releases/tag/v1.3.0), ассеты `msklad-1.3.0-portable.exe` (68 МБ) и
   `SHA256SUMS.txt`. Прошлые релизы `v1.0.1`…`v1.2.3` не тронуты, их теги и ассеты на месте.
+
+#### Финализация итерации
+
+- Веток, кроме `main`, нет (локально и на `origin`); рабочая ветка `fix/1.3.0-offline-reliability` слита и удалена,
+  файлы `workbook_<branch>.md` в репозитории отсутствуют — записи перенесены в этот файл.
+- Финальная проверка на `main` (`605c1f3`): `node --test test/` — 145/145, `npm run lint` — `syntax ok: 45 files`.
+- CI на коммите финализации — [run 47145679286](https://github.com/alexyalt/mskladwin/actions/runs/47145679286), success.
+- Раздел «Состояние» приведён к 1.3.0 (`msklad-1.3.0-portable.exe`), ARCHITECTURE.md и README.md уже описывают 1.3.0.
 
 #### Перенесено на следующую итерацию
 
