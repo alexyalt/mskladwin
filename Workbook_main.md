@@ -13,7 +13,7 @@ Portable Windows-клиент МойСклада (порт Android-прилож�
 
 ## Состояние
 
-**Версия 1.2.2** (`main`), артефакт `msklad-1.2.2-portable.exe`. Сборка — GitHub Actions:
+**Версия 1.2.3** (`main`), артефакт `msklad-1.2.3-portable.exe`. Сборка — GitHub Actions:
 тесты и линт на `ubuntu-latest`, portable EXE на `windows-latest`, Release по тегу `v*`
 через `secrets.GITHUB_TOKEN`. Все рабочие ветки сведены в `main` и удалены.
 
@@ -224,6 +224,36 @@ Release — [v1.1.5](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.5):
   `msklad-1.2.0-portable.exe` и `SHA256SUMS.txt`. Секреты в workflow — только `secrets.GITHUB_TOKEN`,
   PAT в коде не хардкодится. Прошлые релизы (`v1.0.0`…`v1.1.5`) не тронуты.
 
+### 1.2.3 — пустое окно на Windows (регрессия 1.2.2)
+
+## Задача
+Релиз 1.2.2 не запускается: окно открывается, внутри ничего не отрисовано.
+
+## Причина
+`src/web/app.js` 1.2.2 обращался к окну остатков (`stock-dialog`, `stock-filter`, `stock-list`
+и т.д.), а в `src/web/index.html` разметки не было — `bind()` падал на `null`, `init()` не
+доходил до `show()`, все скрытые экраны оставляли окно пустым. Дополнительно в 1.2.2 не
+доехали серверный маршрут `POST /api/offline/stock` с методом сессии и вызов `renderStores()`
+(названия складов оставались плоским текстом, кликнуть было некуда). Тесты 1.2.2 проверяли
+только `offline.stockRows` и синтаксис отдельных файлов, поэтому рассинхрон разметки и кода
+не ловился.
+
+- **Сделано:**
+- `src/web/index.html` — разметка `<dialog id="stock-dialog">`: заголовок, крестик, поиск, счётчик, список.
+- `src/web/app.css` — `display: flex` у окна остатков только для `[open]` (иначе авторский стиль перебивает `dialog:not([open]) { display: none }`).
+- `src/server/session.js` — `stockPicker(side)`; `src/server/app.js` — маршрут `POST /api/offline/stock`.
+- `src/web/app.js` — `render()` вызывает `renderStores()`, обработчики окна привязываются к существующим элементам, исключение в `init()` выводится на экран вместо пустого окна.
+- `test/web-dom.test.js` — сверка id между `app.js` и `index.html`; `test/web-render.test.js` — прогон в jsdom (страница отрисовывается, окно открывается по клику на склад, фильтр и выбор кода работают); `test/stock-picker-http.test.js` — контракт маршрута.
+- `jsdom` в devDependencies, версия 1.2.3 (`package.json`, `package-lock.json`), README, ARCHITECTURE.md.
+
+- **Проверки:**
+- `node --test test/` — 121/121.
+- `node scripts/check-syntax.js` — 42 файла.
+- Воспроизведение на коммите `main` до правки: `TypeError: Cannot read properties of null (reading 'addEventListener')` в `bind()` — окно пустое; после правки тот же прогон зелёный.
+
+- **Перенос на следующую итерацию:**
+- Пункты общего списка ниже (подсказка про python/sileroTTS, сброс накопленных `ms_stock`/`scan_qty`, блокировки CSV, отладка на тестовом аккаунте, подпись EXE сертификатом).
+
 ### 1.2.2 — подбор товара по названию в офлайне
 
 ## Задача
@@ -234,10 +264,10 @@ Release — [v1.1.5](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.5):
 
 - **Сделано:**
 - `src/server/offline.js` — `stockRows(snapshot, side)`: живые остатки, без нулей, сортировка по наименованию.
-- `src/server/session.js` — `offlineStock(side)`: проверка офлайн-режима и наличия снимка.
+- `src/server/session.js` — `stockPicker(side)`: проверка наличия снимка (в самом релизе 1.2.2 метод не доехал — добавлен в 1.2.3).
 - `src/server/app.js` — маршрут `POST /api/offline/stock`.
-- `src/server/model.js` — текст `offlineStockOnlyOffline`.
-- `src/web/index.html`, `app.js`, `app.css` — кнопки складов в офлайне, диалог `stock-dialog`.
+- `src/server/model.js` — текст ошибки отсутствия локальной копии (`offlineNoSnapshot`).
+- `src/web/index.html`, `app.js`, `app.css` — кнопки складов в офлайне, диалог `stock-dialog` (разметка и вызов `renderStores()` доехали только в 1.2.3).
 - `test/offline-stock.test.js` — 6 тестов (очередь, перемещение, сортировка, пустые позиции).
 - Версия 1.2.2 (`package.json`, `package-lock.json`), README, ARCHITECTURE.md.
 
