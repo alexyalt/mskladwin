@@ -16,6 +16,7 @@ Portable Windows-клиент МойСклада (порт Android-прилож�
 **Версия 1.2.3** (`main`), артефакт `msklad-1.2.3-portable.exe`. Сборка — GitHub Actions:
 тесты и линт на `ubuntu-latest`, portable EXE на `windows-latest`, Release по тегу `v*`
 через `secrets.GITHUB_TOKEN`. Все рабочие ветки сведены в `main` и удалены.
+Релиз — [v1.3.0](https://github.com/alexyalt/mskladwin/releases/tag/v1.3.0).
 
 ## История итераций
 
@@ -376,6 +377,13 @@ Release — [v1.1.5](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.5):
 - Проверка API на тестовом аккаунте `admin@manubad`: `report/stock/all` поддерживает
   `filter=product=<href>;store=<href>`, но `groupBy=store` отдаёт 404. Поэтому пара «склад+склад» берётся из
   `report/stock/bystore` — там фильтр по товару, а склады приходят массивом `stockByStore` в одной строке.
+
+#### CI и релиз
+
+- Сборка `main` (`757b476`) — [run 47144092589](https://github.com/alexyalt/mskladwin/actions/runs/47144092589), success (линт, 145 тестов, portable EXE).
+- Тег `v1.3.0` — [run 47144706935](https://github.com/alexyalt/mskladwin/actions/runs/47144706935), success.
+- Release — [v1.3.0](https://github.com/alexyalt/mskladwin/releases/tag/v1.3.0), ассеты `msklad-1.3.0-portable.exe` (68 МБ) и
+  `SHA256SUMS.txt`. Прошлые релизы `v1.0.1`…`v1.2.3` не тронуты, их теги и ассеты на месте.
 
 #### Перенесено на следующую итерацию
 
