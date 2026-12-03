@@ -390,7 +390,9 @@ Release — [v1.1.5](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.5):
 - Веток, кроме `main`, нет (локально и на `origin`); рабочая ветка `fix/1.3.0-offline-reliability` слита и удалена,
   файлы `workbook_<branch>.md` в репозитории отсутствуют — записи перенесены в этот файл.
 - Финальная проверка на `main` (`605c1f3`): `node --test test/` — 145/145, `npm run lint` — `syntax ok: 45 files`.
-- CI на коммите финализации — [run 47145679286](https://github.com/alexyalt/mskladwin/actions/runs/47145679286), success.
+- CI на `main`: `605c1f3` — [run 47145679286](https://github.com/alexyalt/mskladwin/actions/runs/47145679286), success;
+  `01470a0` (финализация workbook) — [run 47146689688](https://github.com/alexyalt/mskladwin/actions/runs/47146689688), success.
+  Последующие коммиты этого файла сборку не меняют.
 - Раздел «Состояние» приведён к 1.3.0 (`msklad-1.3.0-portable.exe`), ARCHITECTURE.md и README.md уже описывают 1.3.0.
 
 #### Перенесено на следующую итерацию
