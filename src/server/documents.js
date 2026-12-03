@@ -105,6 +105,18 @@ function quantityInDocument(docJson, productHref) {
     .reduce((sum, position) => sum + (typeof position.quantity === 'number' ? position.quantity : 0), 0);
 }
 
+/** Ключ документа в кэше прогона выгрузки: тип + id, номер документа не уникален между типами. */
+function docKey(doc) {
+  return `${doc.type}:${doc.id}`;
+}
+
+/** Копия JSON документа с новым массивом позиций — состояние кэша после успешной записи. */
+function withPositions(docJson, positions) {
+  const base = docJson && typeof docJson === 'object' ? docJson : {};
+  const positionsJson = objOf(base, 'positions');
+  return { ...base, positions: { ...(positionsJson || {}), rows: positions } };
+}
+
 /**
  * Подтверждение доставки по ответу на запись (`PUT` возвращает документ).
  *
@@ -161,6 +173,12 @@ class DocumentRepository {
     this.api = client;
     /** Справочник единиц измерения грузим один раз за сессию. */
     this.uomCache = null;
+    /**
+     * Кэш документов на время одного прогона выгрузки очереди (`pushPending`), `null` вне прогона:
+     * без него на каждую строку очереди уходит отдельный `GET` документа с позициями.
+     * Внутри прогона состояние поддерживаем сами — ответом на запись и локальным мержем позиций.
+     */
+    this.docCache = null;
   }
 
   // -------- документы
@@ -262,6 +280,28 @@ class DocumentRepository {
     }
   }
 
+  // -------- кэш документа на время выгрузки
+
+  /**
+   * Документ с позициями. Внутри прогона выгрузки читается один раз: и сверка доставки, и добавление
+   * позиций работают по одному и тому же JSON, который дальше обновляется локально.
+   */
+  async documentJson(doc) {
+    const key = docKey(doc);
+    if (this.docCache && this.docCache.has(key)) return this.docCache.get(key);
+    const json = await this.api.document(DOC[doc.type].apiName, doc.id, 'positions');
+    if (this.docCache) this.docCache.set(key, json);
+    return json;
+  }
+
+  /** Обновляет кэш после записи позиций; `null` — сбросить: состояние на сервере неизвестно. */
+  cacheDocument(doc, json) {
+    if (!this.docCache) return;
+    const key = docKey(doc);
+    if (json) this.docCache.set(key, json);
+    else this.docCache.delete(key);
+  }
+
   // -------- позиции документа
 
   async addItem(doc, code, quantity) {
@@ -289,7 +329,7 @@ class DocumentRepository {
     if (!productHref) throw new ApiError('У товара нет ссылки meta');
     const uom = await this.uomName(objOf(product, 'uom'));
 
-    const docJson = await this.api.document(DOC[doc.type].apiName, doc.id, 'positions');
+    const docJson = await this.documentJson(doc);
     // Количество товара, которое уже стоит в документе: база для подтверждения записи.
     const beforeQty = quantityInDocument(docJson, productHref);
     const applied = docJson.applicable === true;
@@ -332,10 +372,15 @@ class DocumentRepository {
       if (error instanceof ApiError && error.unknown) {
         error.delivery = { before: beforeQty, expect: beforeQty + quantity };
       }
+      // Документ на сервере мог измениться (или не измениться) — кэш прогона больше не годится.
+      this.cacheDocument(doc, null);
       throw error;
     }
 
     const confirmed = confirmWrite(updated, productHref, beforeQty + quantity);
+
+    // Запись подтверждена (или не подтверждена) — дальше в этом прогоне работаем по этому состоянию.
+    this.cacheDocument(doc, confirmed ? withPositions(docJson, positions) : null);
 
     return {
       docType: doc.type,
@@ -641,76 +686,81 @@ class DocumentRepository {
     const failed = [];
     const unconfirmed = [];
 
-    for (const type of SYNC_ORDER) {
-      const lines = pending.filter((line) => line.type === type);
-      if (lines.length === 0) continue;
-      const doc = docs[type];
-      if (!doc) {
-        skipped.push(...lines);
-        continue;
-      }
-      for (const line of lines) {
-        onProgress(line);
-        let work = line;
-
-        // Прошлая отправка этой строки закончилась неизвестно — сначала спрашиваем документ.
-        if (work.delivery) {
-          const settled = await this.settleDelivery(doc, work);
-          if (!settled) {
-            unconfirmed.push({ line: work, reason: M.deliveryInFlight(1) });
-            onUnconfirmed(work);
-            continue;
-          }
-          if (settled.delivered > EPS) {
-            onSent({ ...work, quantity: settled.delivered });
-            sent += 1;
-          }
-          if (settled.remaining <= EPS) continue;
-          work = { ...work, quantity: settled.remaining, delivery: undefined };
-          // Подтверждённую часть запекаем, метку снимаем, остаток пойдёт обычной записью.
-          onRetained(work);
+    this.docCache = new Map();
+    try {
+      for (const type of SYNC_ORDER) {
+        const lines = pending.filter((line) => line.type === type);
+        if (lines.length === 0) continue;
+        const doc = docs[type];
+        if (!doc) {
+          skipped.push(...lines);
+          continue;
         }
+        for (const line of lines) {
+          onProgress(line);
+          let work = line;
 
-        let attempt = 0;
-        for (;;) {
-          try {
-            const result = work.productHref
-              ? await this.addItemByHref(doc, work.productHref, work.quantity)
-              : await this.addItem(doc, work.code, work.quantity);
-            if (result && result.confirmed === false) {
-              failed.push({
-                line: work,
-                reason: M.deliveryNotConfirmed(result.productName || work.name || work.code),
-              });
-              break;
-            }
-            // Сразу сообщаем об отправленной строке: если следующая упадёт,
-            // эта не уйдёт повторно.
-            onSent(work);
-            sent += 1;
-            break;
-          } catch (error) {
-            if (!(error instanceof ApiError)) throw error;
-            if (error.rateLimited && attempt < LIMITS.RATE_RETRIES) {
-              attempt += 1;
-              await new Promise((resolve) => setTimeout(resolve, LIMITS.RATE_PAUSE_MS * attempt));
+          // Прошлая отправка этой строки закончилась неизвестно — сначала спрашиваем документ.
+          if (work.delivery) {
+            const settled = await this.settleDelivery(doc, work);
+            if (!settled) {
+              unconfirmed.push({ line: work, reason: M.deliveryInFlight(1) });
+              onUnconfirmed(work);
               continue;
             }
-            // Запись с неизвестным исходом: повторять нельзя, помечаем и оставляем в очереди.
-            // Проверяем ДО `abortsBatch`: сеть отвалилась уже после `PUT`, и выбросить ошибку наружу
-            // значило бы потерять метку — следующая синхронизация отправила бы строку вслепую.
-            if (error.delivery) {
-              const marked = { ...work, delivery: error.delivery };
-              unconfirmed.push({ line: marked, reason: error.message });
-              onUnconfirmed(marked);
+            if (settled.delivered > EPS) {
+              onSent({ ...work, quantity: settled.delivered });
+              sent += 1;
+            }
+            if (settled.remaining <= EPS) continue;
+            work = { ...work, quantity: settled.remaining, delivery: undefined };
+            // Подтверждённую часть запекаем, метку снимаем, остаток пойдёт обычной записью.
+            onRetained(work);
+          }
+
+          let attempt = 0;
+          for (;;) {
+            try {
+              const result = work.productHref
+                ? await this.addItemByHref(doc, work.productHref, work.quantity)
+                : await this.addItem(doc, work.code, work.quantity);
+              if (result && result.confirmed === false) {
+                failed.push({
+                  line: work,
+                  reason: M.deliveryNotConfirmed(result.productName || work.name || work.code),
+                });
+                break;
+              }
+              // Сразу сообщаем об отправленной строке: если следующая упадёт,
+              // эта не уйдёт повторно.
+              onSent(work);
+              sent += 1;
+              break;
+            } catch (error) {
+              if (!(error instanceof ApiError)) throw error;
+              if (error.rateLimited && attempt < LIMITS.RATE_RETRIES) {
+                attempt += 1;
+                await new Promise((resolve) => setTimeout(resolve, LIMITS.RATE_PAUSE_MS * attempt));
+                continue;
+              }
+              // Запись с неизвестным исходом: повторять нельзя, помечаем и оставляем в очереди.
+              // Проверяем ДО `abortsBatch`: сеть отвалилась уже после `PUT`, и выбросить ошибку наружу
+              // значило бы потерять метку — следующая синхронизация отправила бы строку вслепую.
+              if (error.delivery) {
+                const marked = { ...work, delivery: error.delivery };
+                unconfirmed.push({ line: marked, reason: error.message });
+                onUnconfirmed(marked);
+                break;
+              }
+              if (error.abortsBatch) throw error;
+              failed.push({ line: work, reason: error.message });
               break;
             }
-            if (error.abortsBatch) throw error;
-            failed.push({ line: work, reason: error.message });
-            break;
           }
         }
       }
+    } finally {
+      this.docCache = null;
     }
     return { sent, skipped, failed, unconfirmed };
   }
@@ -730,7 +780,7 @@ class DocumentRepository {
     const expect = Number(line.delivery && line.delivery.expect) || 0;
     let have;
     try {
-      const docJson = await this.api.document(DOC[doc.type].apiName, doc.id, 'positions');
+      const docJson = await this.documentJson(doc);
       have = quantityInDocument(docJson, line.productHref);
     } catch (error) {
       if (error instanceof ApiError) return null;
