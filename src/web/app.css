@@ -11,6 +11,10 @@
   --accent-text: #ffffff;
   --error: #c62828;
   --offline: #8e24aa;
+  /* Гибрид: свой цвет, чтобы режим отличался от простого офлайна с первого взгляда. */
+  --hybrid: #00695c;
+  /* Предупреждения фонового режима: расхождения остатков и мягкие отказы сервера. */
+  --warn: #ef9a00;
   font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
   font-size: 15px;
   color: var(--text);
@@ -62,6 +66,28 @@ pre { white-space: pre-wrap; margin: 0; font: inherit; }
 
 .switch { flex-direction: row; align-items: center; gap: 6px; color: var(--text); font-size: 14px; cursor: pointer; }
 body.offline .switch span { color: var(--offline); font-weight: 600; }
+/* Гибрид: отдельный цвет, чтобы режим отличался от простого офлайна с первого взгляда. */
+.switch.hybrid span { color: var(--muted); }
+/* В офлайне подпись гибрида не должна красть цвет офлайна: гибрид ведь выключен. */
+body.offline .switch.hybrid span { color: var(--muted); font-weight: 400; }
+body.hybrid .switch.hybrid span { color: var(--hybrid); font-weight: 700; }
+body.hybrid .switch:not(.hybrid) span { color: var(--muted); font-weight: 400; }
+.hybrid-state { color: var(--hybrid); font-size: 13px; font-variant-numeric: tabular-nums; }
+.hybrid-state.warn { color: var(--error); }
+
+/* Предупреждения фонового режима: расхождения остатков и отказы выгрузки. */
+.alerts { border-color: var(--warn); background: #fffaf0; }
+.alerts-head { display: flex; align-items: center; gap: 12px; }
+.alerts-head h2 { margin: 0; flex: 1; color: #b26a00; }
+.alerts-head button { padding: 2px 10px; }
+#alerts-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 30vh; overflow: auto; }
+#alerts-list .alert { padding: 6px 0; border-top: 1px solid var(--line); }
+#alerts-list .alert:first-child { border-top: none; padding-top: 0; }
+.alert-head { font-weight: 600; }
+.alert-line { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.alert-warn .alert-head { color: #b26a00; }
+.alert-error .alert-head { color: var(--error); }
+.alert-info .alert-head { color: var(--accent); }
 
 .docs { display: flex; gap: 8px; margin-bottom: 12px; }
 .docs button { flex: 1; font-size: 16px; padding: 10px; }

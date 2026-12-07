@@ -179,6 +179,38 @@ class DocumentRepository {
      * Внутри прогона состояние поддерживаем сами — ответом на запись и локальным мержем позиций.
      */
     this.docCache = null;
+    /**
+     * Кэш карточек товара между запросами.
+     *
+     * Каждый скан в онлайне — это поиск по коду и справочник единиц, каждый
+     * повторный товар в очереди — снова поиск. Карточка за минуту не меняется,
+     * поэтому ключ живёт `PRODUCT_CACHE_MS`. Ключ — `code:<код>` или `href:<ссылка>`.
+     */
+    this.productCache = new Map();
+    this.productCacheMs = LIMITS.PRODUCT_CACHE_MS;
+    /**
+     * Поставщик остатка на время прогона очереди (`pushPending`), `null` вне него.
+     * Если задан, остаток берётся из локального снимка вместо `report/stock/*`
+     * на каждую строку: минус один запрос на принятую позицию.
+     */
+    this.stockProvider = null;
+  }
+
+  /**
+   * Товар из кэша или запросом. `key` — стабильный ключ карточки, `loader` —
+   * обычный путь за данными. Кэш только срезает повторы, промах ничего не меняет.
+   */
+  async cachedProduct(key, loader) {
+    const now = Date.now();
+    const hit = this.productCache.get(key);
+    if (hit && now - hit.at < this.productCacheMs) return hit.product;
+    const product = await loader();
+    this.productCache.set(key, { at: now, product });
+    if (this.productCache.size > LIMITS.PRODUCT_CACHE_SIZE) {
+      const oldest = this.productCache.keys().next().value;
+      if (oldest !== undefined) this.productCache.delete(oldest);
+    }
+    return product;
   }
 
   // -------- документы
@@ -314,9 +346,11 @@ class DocumentRepository {
    * UUID, полный href даёт 400 (код 1014).
    */
   async addItemByHref(doc, productHref, quantity) {
-    const rows = rowsOf(await this.api.assortment(`id=${uuidOf(productHref)}`, 1));
-    const product = rows[0];
-    if (!product) throw new ApiError('Товар не найден на сервере МойСклад');
+    const product = await this.cachedProduct(`href:${productHref}`, async () => {
+      const rows = rowsOf(await this.api.assortment(`id=${uuidOf(productHref)}`, 1));
+      if (!rows[0]) throw new ApiError('Товар не найден на сервере МойСклад');
+      return rows[0];
+    });
     return this.addToDocument(doc, product, quantity);
   }
 
@@ -446,6 +480,11 @@ class DocumentRepository {
    * приводит к добавлению чужого товара.
    */
   async findProduct(code) {
+    return this.cachedProduct(`code:${code}`, () => this.searchProduct(code));
+  }
+
+  /** Поиск товара по коду, штрихкоду или артикулу — без кэша. */
+  async searchProduct(code) {
     for (const field of SEARCH_FIELDS) {
       let rows;
       try {
@@ -536,6 +575,30 @@ class DocumentRepository {
       limit: 100,
     });
     return rowsOf(report).reduce((sum, row) => sum + (typeof row.stock === 'number' ? row.stock : 0), 0);
+  }
+
+  /**
+   * Остатки одного товара на нескольких складах на заданный момент — точечно.
+   *
+   * Гибридному циклу нужны единицы товаров, а не весь склад: полный отчёт по
+   * складу (страницами по 1000 строк) — это и есть та самая долгая загрузка,
+   * которую режим обходит. Один запрос на склад, как в `stockOf`.
+   */
+  async hybridStock(metaType, productHref, storeHrefs, moment = '') {
+    const key = metaType === 'variant' ? 'variant' : 'product';
+    const result = new Map();
+    for (const storeHref of storeHrefs.filter(Boolean)) {
+      const filter = moment
+        ? `${key}=${productHref};store=${storeHref};moment=${moment}`
+        : `${key}=${productHref};store=${storeHref}`;
+      const report = await this.api.stock({
+        filter,
+        groupBy: metaType === 'variant' ? 'variant' : undefined,
+        limit: LIMITS.ID_BATCH * 2,
+      });
+      result.set(storeHref, rowsOf(report).reduce((sum, row) => sum + stockValue(row), 0));
+    }
+    return result;
   }
 
   /**
@@ -771,7 +834,17 @@ class DocumentRepository {
     };
 
     this.docCache = new Map();
+    this.stockProvider = typeof hooks.stockOf === 'function' ? hooks.stockOf : null;
     try {
+      // Документы читаем заранее и параллельно: раньше три `GET` уходили
+      // последовательно, и первая же запись ждала весь этот круг. Дальше
+      // состояние документов держим в кэше прогона и обновляем сами.
+      await Promise.all(
+        Object.values(DocumentType)
+          .map((type) => docs[type])
+          .filter(Boolean)
+          .map((doc) => this.documentJson(doc).catch(() => null)),
+      );
       perType: for (const type of SYNC_ORDER) {
         const lines = pending.filter((line) => line.type === type);
         if (lines.length === 0) continue;

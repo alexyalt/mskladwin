@@ -198,6 +198,16 @@ function createApp(options) {
       await session.setOffline(body.enabled === true);
       return session.state();
     },
+    // Режим работы: online | offline | hybrid. Гибрид — локальный снимок плюс
+    // фоновая выгрузка и сверка остатков; см. `session.setMode`.
+    'POST /api/mode': async (body) => {
+      await session.setMode(String(body.mode || 'online'));
+      return session.state();
+    },
+    'POST /api/alerts/clear': () => {
+      session.clearAlerts();
+      return session.state();
+    },
     // Остатки склада из локальной копии — окно подбора товара по названию в офлайне.
     'POST /api/offline/stock': (body) => session.stockPicker(body.side),
     'POST /api/sync': async () => {
