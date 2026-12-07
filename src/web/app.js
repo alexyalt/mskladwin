@@ -16,6 +16,9 @@
   var inflight = 0;
   var highlightTimer = null;
   var pollTimer = null;
+  var hybridTimer = null;
+  var lastAlertSeq = 0;
+  var firstAlertsRender = true;
   var screen = 'settings';
   var labelsReturn = 'settings';
 
@@ -53,6 +56,33 @@
     pollTimer = null;
   }
 
+  /**
+   * В гибриде сеть работает без участия пользователя: очередь выгружается и остатки сверяются
+   * в фоне. Экран узнаёт об этом только опросом, поэтому в гибриде держим тихий опрос и вне команд —
+   * иначе расхождение остатков и отказ сервера появились бы лишь после следующего скана.
+   */
+  var HYBRID_POLL_MS = 3000;
+
+  function startHybridWatch() {
+    if (hybridTimer) return;
+    hybridTimer = setInterval(function () {
+      if (inflight > 0) return; // команда в работе — её ответ сам обновит экран
+      api('GET', '/api/state')
+        .then(function (next) {
+          if (inflight === 0) render(next);
+        })
+        .catch(function () {
+          /* фоновый опрос не должен мешать работе */
+        });
+    }, HYBRID_POLL_MS);
+  }
+
+  function stopHybridWatch() {
+    if (!hybridTimer) return;
+    clearInterval(hybridTimer);
+    hybridTimer = null;
+  }
+
   // ------------------------------------------------------------------ API
 
   function api(method, path, body) {
@@ -85,14 +115,20 @@
   function beep(kind) {
     try {
       audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-      var tones = { scan: [[1200, 0.05]], success: [[880, 0.08], [1320, 0.1]], error: [[300, 0.25], [220, 0.25]] }[kind];
+      var tones = {
+        scan: [[1200, 0.05]],
+        success: [[880, 0.08], [1320, 0.1]],
+        error: [[300, 0.25], [220, 0.25]],
+        // Предупреждение о расхождении остатков: две ноты вверх, слышно поверх шума склада.
+        alert: [[660, 0.12], [990, 0.12], [660, 0.12], [990, 0.18]],
+      }[kind] || [[440, 0.1]];
       var t = audio.currentTime;
       tones.forEach(function (tone) {
         var osc = audio.createOscillator();
         var gain = audio.createGain();
         osc.type = kind === 'error' ? 'square' : 'sine';
         osc.frequency.value = tone[0];
-        gain.gain.setValueAtTime(0.15, t);
+        gain.gain.setValueAtTime(kind === 'alert' ? 0.25 : 0.15, t);
         gain.gain.exponentialRampToValueAtTime(0.001, t + tone[1]);
         osc.connect(gain).connect(audio.destination);
         osc.start(t);
@@ -540,22 +576,104 @@
     });
 
     var off = next.offline;
+    // Режим приходит с сервера одним полем; старые сборки присылали только `offline`.
+    var mode = next.mode || (off ? 'offline' : 'online');
+    var isHybrid = mode === 'hybrid';
     document.body.classList.toggle('offline', off);
-    $('offline-toggle').checked = off;
-    $('offline-toggle').disabled = next.syncing;
+    document.body.classList.toggle('hybrid', isHybrid);
+    // В гибриде переключатель офлайн-режима выключен и заблокирован: режим один, `offline` тут лишь
+    // означает «работаем по снимку», а сеть живёт в фоне.
+    $('offline-toggle').checked = mode === 'offline';
+    $('offline-toggle').disabled = next.syncing || isHybrid;
+    var hybridToggle = $('hybrid-toggle');
+    if (hybridToggle) {
+      hybridToggle.checked = isHybrid;
+      hybridToggle.disabled = next.syncing;
+    }
+    renderHybridState(isHybrid, next.hybridStatus);
     $('sync-button').hidden = !off;
     $('sync-button').disabled = next.syncing;
     $('export-button').hidden = !off;
     $('sync-time').hidden = !off;
     $('sync-time').textContent = next.lastSyncText;
-    $('pending-label').hidden = !(off && next.pendingCount > 0);
+    // В гибриде счётчик очереди уже внутри метки фонового режима — второй раз не показываем.
+    $('pending-label').hidden = !(off && !isHybrid && next.pendingCount > 0);
     $('pending-label').textContent = 'не передано: ' + next.pendingCount;
     $('label-button').hidden = !(next.settings && next.settings.printServer);
     $('queue-info').textContent = off && next.pendingCount > 0 ? 'жирным — ещё не выгружено в МойСклад' : '';
 
+    renderAlerts(next);
+    // Экран узнаёт о работе фона только опросом, поэтому в гибриде он идёт всегда,
+    // а не только пока висит команда.
+    if (isHybrid) startHybridWatch();
+    else stopHybridWatch();
+
     renderResult(next.result);
     renderJournal(next.journal || []);
     $('progress').hidden = inflight === 0 && !next.syncing;
+  }
+
+  /**
+   * Метка фонового режима: сколько выгружено, сколько остатков сверено и сколько ещё в очереди.
+   * Отказ сети важнее цифр — он и красится, иначе экран показывал бы бодрые нули при мёртвом сервере.
+   */
+  function renderHybridState(isHybrid, status) {
+    var label = $('hybrid-state');
+    if (!label) return;
+    status = status || {};
+    label.hidden = !isHybrid;
+    if (!isHybrid) {
+      label.textContent = '';
+      label.classList.remove('warn');
+      return;
+    }
+    var failed = String(status.error || '');
+    label.classList.toggle('warn', failed !== '');
+    label.textContent = failed
+      ? failed
+      : 'выгружено ' + (status.pushed || 0) + ' · сверено ' + (status.refreshed || 0) + ' · в очереди ' + (status.pending || 0);
+  }
+
+  /**
+   * Предупреждения фонового режима: расхождения остатков и отказы сервера. Звук — только на новые
+   * записи и никогда на первом рендере: при запуске экран не должен трезвонить о старом расхождении.
+   */
+  function renderAlerts(next) {
+    var box = $('alerts');
+    var list = $('alerts-list');
+    if (!box || !list) return;
+    var alerts = next.alerts || [];
+    list.textContent = '';
+    alerts.forEach(function (alert) {
+      var item = document.createElement('li');
+      item.className = 'alert alert-' + (alert.level || 'info');
+      var head = document.createElement('div');
+      head.className = 'alert-head';
+      head.textContent = alert.title || '';
+      item.appendChild(head);
+      (alert.lines || []).forEach(function (line) {
+        var text = document.createElement('div');
+        text.className = 'alert-line';
+        text.textContent = line;
+        item.appendChild(text);
+      });
+      list.appendChild(item);
+    });
+    box.hidden = alerts.length === 0;
+
+    var seq = next.alertSeq || 0;
+    if (!firstAlertsRender && seq > lastAlertSeq) {
+      var fresh = alerts.filter(function (alert) {
+        return (alert.id || 0) > lastAlertSeq;
+      });
+      var silent = fresh.length > 0 && fresh.every(function (alert) {
+        return alert.sound === false;
+      });
+      if (!silent) beep('alert');
+    }
+    // Сервер сбрасывает предупреждения вместе со счётчиком — иначе экран молчал бы до перезапуска.
+    lastAlertSeq = seq;
+    firstAlertsRender = false;
   }
 
   function renderResult(result) {
@@ -766,7 +884,18 @@
   function toggleOffline() {
     var wanted = $('offline-toggle').checked;
     $('offline-toggle').checked = state ? state.offline : false; // пока сервер не подтвердит
-    command('/api/offline', { enabled: wanted }).then(focusCode);
+    command('/api/mode', { mode: wanted ? 'offline' : 'online' }).then(focusCode);
+  }
+
+  /**
+   * Гибрид: один раз качаем остатки, дальше скан идёт по локальной копии,
+   * а очередь и сверка остатков работают в фоне. Выключение возвращает онлайн
+   * и выгружает остаток очереди — как обычное выключение офлайна.
+   */
+  function toggleHybrid() {
+    var wanted = $('hybrid-toggle').checked;
+    $('hybrid-toggle').checked = state ? state.mode === 'hybrid' : false;
+    command('/api/mode', { mode: wanted ? 'hybrid' : 'online' }).then(focusCode);
   }
 
   function openExport() {
@@ -936,6 +1065,18 @@
     });
 
     $('offline-toggle').addEventListener('change', toggleOffline);
+    var hybridToggle = $('hybrid-toggle');
+    if (hybridToggle) hybridToggle.addEventListener('change', toggleHybrid);
+    var alertsClose = $('alerts-close');
+    if (alertsClose) {
+      alertsClose.addEventListener('click', function () {
+        api('POST', '/api/alerts/clear', {})
+          .then(render)
+          .catch(function () {
+            /* скрыть предупреждения — не критичная операция */
+          });
+      });
+    }
     $('sync-button').addEventListener('click', function () {
       command('/api/sync', {}).then(focusCode);
     });

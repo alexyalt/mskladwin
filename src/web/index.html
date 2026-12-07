@@ -169,10 +169,15 @@
     <h1 id="doc-title">Перемещение</h1>
     <span class="stores" id="doc-stores"></span>
     <span class="spacer"></span>
+    <label class="switch hybrid" title="Гибрид: работа по локальным остаткам, выгрузка и сверка — в фоне">
+      <input type="checkbox" id="hybrid-toggle">
+      <span>Гибрид</span>
+    </label>
     <label class="switch" title="Работа по локальной копии остатков без связи">
       <input type="checkbox" id="offline-toggle">
       <span>Офлайн</span>
     </label>
+    <span class="hybrid-state" id="hybrid-state" hidden></span>
     <span class="pending" id="pending-label" hidden></span>
     <span class="sync-time" id="sync-time" hidden></span>
     <button type="button" id="export-button" hidden title="Выгрузить офлайн-сканы текстом">Экспорт</button>
@@ -185,6 +190,15 @@
     <button type="button" data-doc="SUPPLY" role="radio">опр <kbd>F2</kbd></button>
     <button type="button" data-doc="LOSS" role="radio">спис <kbd>F3</kbd></button>
   </nav>
+
+  <!-- Предупреждения фонового режима: расхождения остатков и отказы сервера -->
+  <div class="alerts card" id="alerts" hidden>
+    <div class="alerts-head">
+      <h2 id="alerts-title">Внимание</h2>
+      <button type="button" id="alerts-close" title="Скрыть предупреждения">×</button>
+    </div>
+    <ul id="alerts-list"></ul>
+  </div>
 
   <div class="result card" id="result" aria-live="polite">
     <div class="result-line" id="result-line"></div>

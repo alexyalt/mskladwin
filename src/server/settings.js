@@ -43,6 +43,12 @@ const DEFAULTS = Object.freeze({
   printServer: '',
   internalBarcodesOnly: false,
   offlineMode: false,
+  /**
+   * Гибридный режим. Живёт отдельно от `offlineMode`, потому что это не выбор
+   * «работать без связи», а способ работы: локальный снимок + фоновая сеть.
+   * Признак нужен, чтобы после перезапуска программа вернулась в тот же режим.
+   */
+  hybridMode: false,
   // Сколько последних операций хранит журнал; лимит тот же в офлайне — там журнал это очередь на отправку.
   journalLimit: DEFAULT_JOURNAL_LIMIT,
   // Сверка с бухгалтерским учётом по CSV. Имя файла — относительно каталога данных.
@@ -189,6 +195,7 @@ class SettingsStore {
     }
     settings.internalBarcodesOnly = raw.internalBarcodesOnly === true;
     settings.offlineMode = raw.offlineMode === true;
+    settings.hybridMode = raw.hybridMode === true;
     settings.journalLimit = sanitizeJournalLimit(raw.journalLimit);
     settings.buhEnabled = raw.buhEnabled === true;
     settings.voiceScenarios = sanitizeScenarios(raw.voiceScenarios);
@@ -226,6 +233,8 @@ class SettingsStore {
       printServer: payload.printServer || '',
       internalBarcodesOnly: payload.internalBarcodesOnly === true,
       offlineMode: payload.offlineMode === true,
+      // Гибрид — отдельный флаг: это способ работы (снимок + сеть в фоне), а не «работать без связи».
+      hybridMode: payload.hybridMode === true,
       journalLimit: sanitizeJournalLimit(payload.journalLimit),
       buhEnabled: payload.buhEnabled === true,
       buhFile: payload.buhFile || '',
@@ -248,6 +257,17 @@ class SettingsStore {
     this.save(settings);
   }
 
+  /**
+   * Гибридный режим переживает перезапуск: снимок остатков уже лежит на диске,
+   * поэтому после старта работа продолжается с того же места.
+   */
+  setHybridMode(enabled) {
+    const settings = this.load();
+    if (settings.hybridMode === (enabled === true)) return;
+    settings.hybridMode = enabled === true;
+    this.save(settings);
+  }
+
   /** Настройки без пароля — для отдачи в браузер. */
   publicView() {
     const settings = this.load();
@@ -260,6 +280,7 @@ class SettingsStore {
       printServer: settings.printServer,
       internalBarcodesOnly: settings.internalBarcodesOnly,
       offlineMode: settings.offlineMode,
+      hybridMode: settings.hybridMode,
       journalLimit: settings.journalLimit,
       buhEnabled: settings.buhEnabled,
       buhFile: settings.buhFile,

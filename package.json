@@ -1,7 +1,7 @@
 {
   "name": "msklad-portable",
   "productName": "Msklad Scanner",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Portable Windows-версия сканера МойСклад: локальный веб-сервер внутри одного EXE",
   "private": true,
   "license": "MIT",
