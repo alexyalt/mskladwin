@@ -442,6 +442,14 @@ Release — [v1.1.5](https://github.com/alexyalt/mskladwin/releases/tag/v1.1.5):
 - `npm run lint` — `syntax ok: 47 files`.
 - `package.json` / `package-lock.json` — 1.4.0.
 
+#### CI и релиз
+
+- Сборка `main` (`7a5de86`) — [run 47910204205](https://github.com/alexyalt/mskladwin/actions/runs/47910204205), success
+  (синтаксис, 166 тестов, portable EXE).
+- Тег `v1.4.0` — [run 47910242366](https://github.com/alexyalt/mskladwin/actions/runs/47910242366), success.
+- Release — [v1.4.0](https://github.com/alexyalt/mskladwin/releases/tag/v1.4.0), ассеты `msklad-1.4.0-portable.exe`
+  (68 МБ) и `SHA256SUMS.txt`. Прошлые релизы `v1.0.1`…`v1.3.0` не тронуты.
+
 #### Открытым осталось
 
 - Живой прогон гибрида на рабочем аккаунте МойСклад: `CHUNK`, `REFRESH_LIMIT` и `INTERVAL_MS` подобраны
