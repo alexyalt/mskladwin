@@ -162,6 +162,13 @@ class Session {
     this.hybridCursor = 0; // курсор догрузки остатков
     this.hybridBackoffUntil = 0; // пауза после серии отказов сервера
     this.hybridStatus = { at: 0, pushed: 0, refreshed: 0, changes: 0, pending: 0, error: '' };
+    /**
+     * Наши уже подтверждённые движения (`href` → {source, target, at}). Нужны сверке, чтобы отличить
+     * чужую правку от собственной выгрузки, которую отчёт МойСклада мог ещё не увидеть.
+     */
+    this.ownMovements = new Map();
+    /** Первый цикл сверки после загрузки снимка: база подтягивается к серверу молча. */
+    this.hybridCalibrate = false;
     /** Предупреждения для экрана: расхождения остатков и отказы сервера. */
     this.alerts = [];
     this.alertSeq = 0;
@@ -392,6 +399,8 @@ class Session {
     if (hybridOn && hasData(this.snapshot)) {
       this.hybrid = true;
       this.mode = 'hybrid';
+      this.ownMovements.clear();
+      this.hybridCalibrate = true;
       this.hybridStatus = {
         at: this.now(),
         pushed: 0,
@@ -682,6 +691,8 @@ class Session {
     this.mode = 'hybrid';
     if (typeof this.settings.setHybridMode === 'function') this.settings.setHybridMode(true);
     this.hybridBackoffUntil = 0;
+    this.hybridCalibrate = true;
+    this.ownMovements.clear();
     this.hybridStatus = {
       at: this.now(),
       pushed: 0,
@@ -785,6 +796,7 @@ class Session {
         stockOf,
         onSent: (line) => {
           this.snapshot = offline.baked(this.snapshot, line);
+          this.noteOwnMovement(line);
           this.offlineStore.save(this.snapshot);
           this.markSent(line.type, line.productHref);
         },
@@ -844,11 +856,13 @@ class Session {
     const pick = hybrid.pickRefresh(hrefs, this.hybridCursor);
     this.hybridCursor = pick.cursor;
     const stores = [this.move.store.href, this.move.target ? this.move.target.href : null].filter(Boolean);
-    const moment = this.snapshot.stockMoment || '';
+    // Отчёт спрашиваем на текущий момент, без `moment` из снимка: снимок привязан к дате документа,
+    // и наша же выгрузка (она всегда позже этой даты) в него не попадает — сверка видела бы
+    // расхождение по каждой отсканированной позиции.
     const fresh = new Map();
     for (const href of pick.hrefs) {
       try {
-        const byStore = await this.repository.hybridStock(hybrid.hrefMetaType(href), href, stores, moment);
+        const byStore = await this.repository.hybridStock(hybrid.hrefMetaType(href), href, stores);
         fresh.set(href, {
           source: byStore.get(stores[0]) || 0,
           target: stores[1] ? byStore.get(stores[1]) || 0 : 0,
@@ -861,28 +875,69 @@ class Session {
       }
     }
     if (fresh.size === 0) return;
-    const { snapshot, changes } = hybrid.applyStock(this.snapshot, fresh);
+    const now = this.now();
+    this.pruneOwnMovements(now);
+    const slack = hybrid.slackOf(this.snapshot, this.ownMovements.values(), now);
+    const { snapshot, changes } = hybrid.applyStock(this.snapshot, fresh, { slack });
     this.snapshot = snapshot;
     this.offlineStore.save(this.snapshot);
     this.hybridStatus.refreshed = fresh.size;
     this.hybridStatus.changes = changes.length;
-    if (changes.length > 0) this.raiseDrift(changes);
+    // Первый цикл после загрузки остатков — калибровка: снимок мог быть снят раньше, и разница
+    // с текущим остатком это ещё не чужая правка, а устаревшая база. Подтягиваем молча.
+    const calibrate = this.hybridCalibrate;
+    this.hybridCalibrate = false;
+    if (changes.length === 0 || calibrate) return;
+    this.raiseDrift(changes);
+  }
+
+  /** Запоминает наше движение, запёкшееся в базу: отчёт может показать его не сразу. */
+  noteOwnMovement(line) {
+    if (!line || !line.productHref) return;
+    const entry = this.ownMovements.get(line.productHref) || { source: 0, target: 0, at: 0 };
+    entry.source += offline.sourceEffect(line);
+    entry.target += offline.targetEffect(line);
+    entry.at = this.now();
+    this.ownMovements.set(line.productHref, entry);
+  }
+
+  /** Выбрасывает допуски, которые уже не могут быть «свежей выгрузкой». */
+  pruneOwnMovements(now) {
+    const limit = hybrid.TUNING.OWN_GRACE_MS;
+    for (const [href, entry] of this.ownMovements) {
+      if (!(now - entry.at <= limit)) this.ownMovements.delete(href);
+    }
   }
 
   /** Предупреждение о расхождении: звук на экране и текст с цифрами. */
   raiseDrift(changes) {
+    // Внимание требуют только потери: товара стало меньше, чем мы рассчитывали. Приход чужой
+    // поставки показывает тот же экран, но без звука — это не ошибка кладовщика.
     const risky = changes.filter((change) => hybrid.isRisk(change));
-    const lines = changes
-      .slice(0, 5)
-      .map((change) => hybrid.changeText(change, hybrid.sideTitle(change.side, this.snapshot)));
-    if (changes.length > lines.length) lines.push(`…и ещё ${changes.length - lines.length}`);
-    this.addAlert({
-      level: risky.length > 0 ? 'warn' : 'info',
-      kind: 'drift',
-      title: M.hybridDriftTitle(changes.length),
-      lines,
-      sound: true,
-    });
+    const grown = changes.filter((change) => !hybrid.isRisk(change));
+    const text = (change) => hybrid.changeText(change, hybrid.sideTitle(change.side, this.snapshot));
+    if (risky.length > 0) {
+      const lines = risky.slice(0, 5).map(text);
+      if (risky.length > lines.length) lines.push(`…и ещё ${risky.length - lines.length}`);
+      this.addAlert({
+        level: 'warn',
+        kind: 'drift',
+        title: M.hybridDriftTitle(risky.length),
+        lines,
+        sound: true,
+      });
+    }
+    if (grown.length > 0) {
+      const lines = grown.slice(0, 3).map(text);
+      if (grown.length > lines.length) lines.push(`…и ещё ${grown.length - lines.length}`);
+      this.addAlert({
+        level: 'info',
+        kind: 'drift',
+        title: M.hybridGrownTitle(grown.length),
+        lines,
+        sound: false,
+      });
+    }
   }
 
   noteHybridError(reason) {
@@ -1035,6 +1090,7 @@ class Session {
     const outcome = await this.repository.pushPending(this.docs, pending, {
       onSent: (line) => {
         this.snapshot = offline.baked(this.snapshot, line);
+        this.noteOwnMovement(line);
         this.offlineStore.save(this.snapshot);
         this.markSent(line.type, line.productHref);
       },

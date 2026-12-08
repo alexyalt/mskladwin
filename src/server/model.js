@@ -152,6 +152,7 @@ const M = Object.freeze({
   hybridTickDone: (line) => (line ? `Фон: ${line}` : 'Фон: изменений нет'),
   hybridPushFailed: (n, reason) => `Фон: сервер не принял ${n} поз. — ${reason}`,
   hybridDriftTitle: (n) => `Расхождение остатков: ${n}`,
+  hybridGrownTitle: (n) => `Остатки изменились: ${n}`,
   hybridDriftLine: (text) => text,
   hybridRefreshFailed: (reason) => `Фон: остатки не сверены — ${reason}`,
   hybridNoSnapshot: 'Гибрид требует загруженных остатков. Включите его при наличии связи.',
