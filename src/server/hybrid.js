@@ -15,8 +15,11 @@
 
 const { LIMITS, DOC } = require('./model');
 const { formatQuantity } = require('./format');
+const { sourceEffect, targetEffect } = require('./offline');
 
 const EPS = LIMITS.EPSILON;
+/** Стороны склада, по которым сверяем остаток. */
+const SIDES = ['source', 'target'];
 
 /**
  * Настройки цикла. Значения подобраны так, чтобы одна порция работы над
@@ -34,8 +37,13 @@ const TUNING = Object.freeze({
   REFRESH_LIMIT: 6,
   /** Сколько последних записей журнала держим «под наблюдением» для сверки. */
   WATCH_JOURNAL: 40,
-  /** Насколько снимку можно верить при локальной проверке остатка перед записью. */
+  /** Сколько снимку можно верить при локальной проверке остатка перед записью. */
   STOCK_TRUST_MS: 5 * 60 * 1000,
+  /**
+   * Сколько ждём, пока отчёт МойСклада увидит нашу же выгруженную строку. Внутри окна такое
+   * расхождение считается своим (допуск), после окна — база подтягивается к серверу.
+   */
+  OWN_GRACE_MS: 3 * 60 * 1000,
   /** Пауза после серии отказов сервера, чтобы не долбить его каждые 20 секунд. */
   BACKOFF_MS: 60000,
   /** Сколько предупреждений храним для экрана. */
@@ -93,52 +101,62 @@ function pickRefresh(hrefs, cursor, limit = TUNING.REFRESH_LIMIT) {
  * а не «живой» остаток: очередь ещё не на сервере, и её вклад в расхождение
  * попадать не должен. Всё, что осталось за вычетом очереди, — чужая правка.
  *
+ * Отчёт берём на текущий момент, а не на дату документа: загрузка снимка `moment`-фильтром
+ * привязывает базу к прошлому, и тогда каждая наша же выгрузка выглядит расхождением.
+ * Собственные движения, которых отчёт ещё не увидел, отсекает `slack` (см. `slackOf`).
+ *
  * @param {object} snapshot локальный снимок
  * @param {Map<string, {source: number, target: number, name?: string, code?: string, uom?: string}>} fresh
+ * @param {{slack?: Map<string, object>}} [options] допуски по нашим же операциям
  * @returns {{changes: object[], items: object[]}}
  */
-function diffStock(snapshot, fresh) {
+function diffStock(snapshot, fresh, options = {}) {
   const items = (snapshot.items || []).map((item) => ({ ...item }));
   const index = new Map(items.map((item, position) => [item.href, position]));
   const changes = [];
+  const slack = options.slack instanceof Map ? options.slack : null;
+
+  /**
+   * Значения, которые объясняются нашими же операциями и расхождением не считаются.
+   * `posted` — движение уже в базе, но отчёт мог его ещё не увидеть (значение «до него»);
+   * `unknown` — строка с неизвестным исходом доставки: сервер мог её уже применить.
+   */
+  function explained(href, side, before) {
+    if (!slack) return [];
+    const entry = slack.get(href);
+    if (!entry || !entry[side]) return [];
+    const result = [];
+    const posted = Number(entry[side].posted) || 0;
+    const unknown = Number(entry[side].unknown) || 0;
+    if (Math.abs(posted) > EPS) result.push(before - posted);
+    if (Math.abs(unknown) > EPS) result.push(before + unknown);
+    return result;
+  }
 
   for (const [href, value] of fresh) {
     if (!href || !value) continue;
     const at = index.get(href);
     const item = at === undefined ? null : items[at];
-    const sourceBefore = item ? item.sourceQty : 0;
-    const targetBefore = item ? item.targetQty : 0;
-    const sourceAfter = Number.isFinite(value.source) ? value.source : sourceBefore;
-    const targetAfter = Number.isFinite(value.target) ? value.target : targetBefore;
     const name = (item && item.name) || value.name || '';
     const code = (item && item.code) || value.code || '';
+    const before = { source: item ? item.sourceQty : 0, target: item ? item.targetQty : 0 };
+    const after = { ...before };
 
-    if (Math.abs(sourceAfter - sourceBefore) > EPS) {
-      changes.push({
-        href,
-        name,
-        code,
-        side: 'source',
-        before: sourceBefore,
-        after: sourceAfter,
-        delta: sourceAfter - sourceBefore,
-      });
-    }
-    if (Math.abs(targetAfter - targetBefore) > EPS) {
-      changes.push({
-        href,
-        name,
-        code,
-        side: 'target',
-        before: targetBefore,
-        after: targetAfter,
-        delta: targetAfter - targetBefore,
-      });
+    for (const side of SIDES) {
+      const observed = Number.isFinite(value[side]) ? value[side] : before[side];
+      const delta = observed - before[side];
+      if (Math.abs(delta) <= EPS) continue;
+      // Наше собственное движение, которого отчёт ещё не видит, — не расхождение: строку пропускаем
+      // и повторим сверку в следующем цикле, базу при этом не трогаем.
+      if (explained(href, side, before[side]).some((qty) => Math.abs(observed - qty) <= EPS)) continue;
+      changes.push({ href, name, code, side, before: before[side], after: observed, delta });
+      after[side] = observed;
     }
 
     if (item) {
-      items[at] = { ...item, sourceQty: sourceAfter, targetQty: targetAfter };
-    } else if (sourceAfter > EPS || targetAfter > EPS) {
+      if (after.source === before.source && after.target === before.target) continue;
+      items[at] = { ...item, sourceQty: after.source, targetQty: after.target };
+    } else if (after.source > EPS || after.target > EPS) {
       items.push({
         href,
         name,
@@ -146,9 +164,9 @@ function diffStock(snapshot, fresh) {
         article: '',
         buhCode: '',
         barcode: '',
-        uom: (item && item.uom) || value.uom || '',
-        sourceQty: sourceAfter,
-        targetQty: targetAfter,
+        uom: value.uom || '',
+        sourceQty: after.source,
+        targetQty: after.target,
       });
     }
   }
@@ -156,9 +174,52 @@ function diffStock(snapshot, fresh) {
   return { changes, items };
 }
 
+/**
+ * Допуски сверки на один цикл.
+ *
+ * Отчёт `report/stock/all` может отличаться от нашей базы не из-за чужой правки, а из-за нас же:
+ * - строку только что выгрузили, и отчёт ещё не успел её увидеть (окно `OWN_GRACE_MS`);
+ * - строку отправили, но исход доставки неизвестен (`delivery`): сервер мог её уже применить.
+ *
+ * Такие значения попадают в допуск — по ним не поднимается предупреждение. Всё, что не
+ * объясняется этими двумя случаями, — действительное расхождение остатков.
+ *
+ * @param {object} snapshot снимок с очередью
+ * @param {Iterable<{href: string, source: number, target: number, at: number}>} posted
+ *        наши подтверждённые движения (запёкшиеся в базу)
+ * @returns {Map<string, object>}
+ */
+function slackOf(snapshot, posted, now, ms = TUNING.OWN_GRACE_MS) {
+  const slack = new Map();
+  const slot = (href) => {
+    let entry = slack.get(href);
+    if (!entry) {
+      entry = { source: { posted: 0, unknown: 0 }, target: { posted: 0, unknown: 0 } };
+      slack.set(href, entry);
+    }
+    return entry;
+  };
+  for (const move of posted || []) {
+    if (!move || !move.href) continue;
+    // Поздние движения в допуск не берём: если отчёт не увидел строку за окно ожидания,
+    // это уже расхождение выгрузки, и базу надо подтянуть к серверу.
+    if (!(now - (Number(move.at) || 0) <= ms)) continue;
+    const entry = slot(move.href);
+    entry.source.posted += Number(move.source) || 0;
+    entry.target.posted += Number(move.target) || 0;
+  }
+  for (const line of snapshot.pending || []) {
+    if (!line || !line.productHref || !line.delivery) continue;
+    const entry = slot(line.productHref);
+    entry.source.unknown += sourceEffect(line);
+    entry.target.unknown += targetEffect(line);
+  }
+  return slack;
+}
+
 /** Снимок с подставленными свежими остатками. Очередь не трогаем. */
-function applyStock(snapshot, fresh) {
-  const { changes, items } = diffStock(snapshot, fresh);
+function applyStock(snapshot, fresh, options = {}) {
+  const { changes, items } = diffStock(snapshot, fresh, options);
   const next = { ...snapshot, items };
   return { snapshot: recomputeCounts(next), changes };
 }
@@ -239,6 +300,7 @@ module.exports = {
   watchHrefs,
   pickRefresh,
   diffStock,
+  slackOf,
   applyStock,
   recomputeCounts,
   changeText,
