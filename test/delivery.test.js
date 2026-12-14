@@ -3,10 +3,16 @@
 /**
  * Подтверждение доставки при выгрузке очереди.
  *
- * Главная опасность офлайн-режима — не «не отправилось», а «отправилось дважды». Таймаут на `PUT`
- * не говорит, применил ли сервер позицию: повторная отправка вслепую задваивает товар в документе,
- * а удаление строки из очереди теряет её. Поэтому строка с неизвестным исходом остаётся в очереди
- * с меткой `delivery`, а следующая синхронизация сначала спрашивает документ.
+ * Главная опасность офлайн-режима — не «не отправилось», а «отправилось дважды».
+ * Таймаут на записи не говорит, применил ли сервер позицию: повторная отправка
+ * вслепую задваивает товар в документе, а удаление строки из очереди теряет её.
+ * Поэтому строка с неизвестным исходом остаётся в очереди с меткой `delivery`,
+ * а следующая синхронизация сначала спрашивает документ.
+ *
+ * С 2.0.0 количество в записи абсолютное (`PUT .../positions/{id}`), а не
+ * приращение, поэтому проверять доставку можно по ответу на саму запись — отдельный
+ * `GET` документа не нужен. Метка `delivery` осталась ровно для случая, когда ответа
+ * нет вовсе.
  */
 
 const test = require('node:test');
@@ -20,7 +26,7 @@ const { DocumentType, LIMITS, M } = require('../src/server/model');
 const API = 'https://api.moysklad.ru/api/remap/1.2';
 const HREF = `${API}/entity/product/00000000-0000-4000-8000-000000000001`;
 const OTHER = `${API}/entity/product/00000000-0000-4000-8000-000000000002`;
-const STORE = `${API}/entity/store/00000000-0000-4000-8000-0000000000s1`.replace('s1', '01');
+const STORE = `${API}/entity/store/00000000-0000-4000-8000-000000000001`;
 const TARGET = `${API}/entity/store/00000000-0000-4000-8000-000000000002`;
 
 const move = {
@@ -32,44 +38,74 @@ const move = {
 };
 const docs = { [DocumentType.MOVE]: move };
 
-const line = (quantity = 2) => ({
+const nth = (n) => `${API}/entity/product/00000000-0000-4000-8000-00000000000${n}`;
+
+const line = (quantity = 2, productHref = HREF) => ({
   type: DocumentType.MOVE,
-  productHref: HREF,
+  productHref,
   code: '00001',
   name: 'Товар',
   quantity,
   uom: 'шт',
 });
 
-const position = (href, quantity) => ({ assortment: { meta: { href, type: 'product' } }, quantity });
+const position = (id, href, quantity) => ({
+  id,
+  assortment: { meta: { href, type: 'product' } },
+  quantity,
+});
 
 /**
- * Заглушка API. `write` описывает поведение `PUT`:
- * - `apply` — позиция применяется, ответ содержит позиции;
+ * Заглушка API. `write` описывает поведение записи позиции:
+ * - `apply` — позиция применяется, ответ содержит её количество;
  * - `apply-timeout` — применяется, но ответ не доходит (таймаут после записи);
  * - `timeout` — запрос теряется, позиция не применяется;
- * - `silent` — 200 без позиций (сверить нечем);
- * - `other` — 200, но в документе чужой товар (запись не применилась).
+ * - `silent` — 200 без количества (сверить нечем);
+ * - `other` — 200, но количество в ответе чужое (запись не применилась).
+ *
+ * `writes` — сценарий по вызовам, для проверки сброса счётчика «неизвестных исходов».
  */
 function makeApi(options = {}) {
-  const state = { positions: [], writes: 0, reads: 0 };
-  const asResponse = () => ({ applicable: false, positions: { rows: state.positions.map((p) => ({ ...p })) } });
-  const apply = (body) => {
-    const rows = (body && Array.isArray(body.positions) ? body.positions : []).map((p) => ({
-      assortment: p.assortment,
-      quantity: p.quantity,
-    }));
-    state.positions = rows;
+  const state = { positions: [], writes: 0, reads: 0, nextId: 1 };
+  const snapshot = () => state.positions.map((p) => ({ ...p }));
+  const asResponse = () => ({ applicable: false, positions: { rows: snapshot() } });
+
+  const mode = () => {
+    const seq = options.writes;
+    if (!seq) return options.write || 'apply';
+    return seq[Math.min(state.writes - 1, seq.length - 1)];
+  };
+
+  const write = (positionId, body) => {
+    state.writes += 1;
+    const current = mode();
+    if (current === 'timeout') throw new ApiError(M.noConnection);
+    if (current === 'other') return { quantity: 99 };
+    const quantity = typeof body.quantity === 'number' ? body.quantity : 0;
+    let applied;
+    if (positionId) {
+      for (const row of state.positions) {
+        if (row.id === positionId) row.quantity = quantity;
+      }
+      applied = state.positions.find((row) => row.id === positionId) || { quantity };
+    } else {
+      applied = {
+        id: `p${state.nextId}`,
+        assortment: body.assortment,
+        quantity,
+      };
+      state.nextId += 1;
+      state.positions.push(applied);
+    }
+    if (current === 'apply-timeout') throw new ApiError(M.noConnection);
+    if (current === 'silent') return {};
+    return { ...applied };
   };
 
   return {
     state,
     async assortment() {
-      return {
-        rows: [
-          { meta: { href: HREF, type: 'product' }, name: 'Товар', code: '00001' },
-        ],
-      };
+      return { rows: [{ meta: { href: HREF, type: 'product' }, name: 'Товар', code: '00001' }] };
     },
     async uoms() {
       return { rows: [] };
@@ -85,37 +121,24 @@ function makeApi(options = {}) {
       if (options.readFails) throw new ApiError(M.noConnection);
       return asResponse();
     },
-    async updateDocument(apiName, id, body) {
-      state.writes += 1;
-      // `writes` — сценарий по вызовам (проверка сброса счётчика «неизвестных исходов»).
-      const seq = options.writes;
-      const mode = seq ? seq[Math.min(state.writes - 1, seq.length - 1)] : options.write || 'apply';
-      if (mode === 'timeout') throw new ApiError(M.noConnection);
-      if (mode === 'apply-timeout') {
-        apply(body);
-        throw new ApiError(M.noConnection);
-      }
-      if (mode === 'silent') {
-        apply(body);
-        return {};
-      }
-      if (mode === 'other') {
-        return { applicable: false, positions: { rows: [position(OTHER, 5)] } };
-      }
-      apply(body);
-      return asResponse();
+    async positionPut(apiName, id, positionId, body) {
+      return write(positionId, body);
+    },
+    async positionPost(apiName, id, body) {
+      return write('', body);
     },
   };
 }
 
 /** Прогон очереди: возвращает итог и всё, что ушло в колбэки. */
-async function push(api, pending) {
+async function push(api, pending, hooks = {}) {
   const repository = new DocumentRepository(api);
   const seen = { sent: [], retained: [], unconfirmed: [] };
   const outcome = await repository.pushPending(docs, pending, {
     onSent: (l) => seen.sent.push(l),
     onRetained: (l) => seen.retained.push(l),
     onUnconfirmed: (l) => seen.unconfirmed.push(l),
+    ...hooks,
   });
   return { outcome, seen, repository };
 }
@@ -154,7 +177,7 @@ test('повторная синхронизация видит применён�
   const writesBefore = api.state.writes;
   const second = await push(api, [marked]);
 
-  assert.equal(api.state.writes, writesBefore, 'повторного PUT быть не должно');
+  assert.equal(api.state.writes, writesBefore, 'повторной записи быть не должно');
   assert.equal(second.outcome.sent, 1, 'строка считается доставленной по факту в документе');
   assert.equal(second.seen.sent[0].quantity, 2);
   assert.equal(second.outcome.unconfirmed.length, 0);
@@ -166,10 +189,12 @@ test('сервер запись не применил: остаток отпра
   const marked = first.outcome.unconfirmed[0].line;
 
   // Связь вернулась, документ пуст — позицию надо отправить.
-  api.updateDocument = async (apiName, id, body) => {
+  api.positionPost = async (apiName, id, body) => {
     api.state.writes += 1;
-    api.state.positions = (body.positions || []).map((p) => ({ assortment: p.assortment, quantity: p.quantity }));
-    return { applicable: false, positions: { rows: api.state.positions.map((p) => ({ ...p })) } };
+    const created = { id: `p${api.state.nextId}`, assortment: body.assortment, quantity: body.quantity };
+    api.state.nextId += 1;
+    api.state.positions.push(created);
+    return { ...created };
   };
 
   const second = await push(api, [marked]);
@@ -181,8 +206,9 @@ test('сервер запись не применил: остаток отпра
 
 test('прошлая запись применилась частично: подтверждённая часть запекается, остаток уходит', async () => {
   const api = makeApi({ write: 'apply' });
-  // Документ уже содержит 1 шт. из двух: значит, прошлая запись дошла наполовину.
-  api.state.positions = [position(HREF, 2)];
+  // В документе уже 2 шт., метка говорит «до записи было 1, должно стать 2»:
+  // значит, прошлая запись дошла на 1 шт. из 2.
+  api.state.positions = [position('p1', HREF, 2)];
   const marked = { ...line(2), delivery: { before: 1, expect: 2 } };
 
   const { outcome, seen } = await push(api, [marked]);
@@ -193,11 +219,13 @@ test('прошлая запись применилась частично: по�
   assert.equal(api.state.positions[0].quantity, 3);
 });
 
-test('сервер ответил без позиций: строка считается отправленной, а не потерянной', async () => {
+test('ответ без количества: строка ждёт сверки, а не считается отправленной', async () => {
   const api = makeApi({ write: 'silent' });
   const { outcome } = await push(api, [line(2)]);
-  assert.equal(outcome.sent, 1, 'сверить нечем — молча терять строку нельзя');
-  assert.equal(outcome.unconfirmed.length, 0);
+
+  assert.equal(outcome.sent, 0, 'сверить нечем — подтверждения нет');
+  assert.equal(outcome.unconfirmed.length, 1, 'строка остаётся в очереди с меткой');
+  assert.deepEqual(outcome.unconfirmed[0].line.delivery, { before: 0, expect: 2 });
 });
 
 test('позиции в документе меньше ожидаемого: запись не подтверждена и остаётся в очереди', async () => {
@@ -229,7 +257,7 @@ test('строки без ссылки на товар считаются, а н
 
 test('мёртвая сеть: прогон останавливается после серии «неизвестных исходов», а не молотит очередь', async () => {
   const api = makeApi({ write: 'timeout' });
-  const lines = [line(1), line(2), line(3), line(4), line(5), line(6)];
+  const lines = [1, 2, 3, 4, 5, 6].map((n) => line(n, nth(n)));
   const { outcome } = await push(api, lines);
 
   assert.equal(api.state.writes, LIMITS.SYNC_STALL_LIMIT, 'попыток ровно столько, сколько разрешено до остановки');
@@ -240,13 +268,41 @@ test('мёртвая сеть: прогон останавливается по�
   assert.equal(outcome.failed.length, 0);
 });
 
-test('удачная запись сбрасывает счётчик: редкие обрывы не останавливают выгрузку', async () => {
-  const api = makeApi({ writes: ['timeout', 'apply'] });
-  const lines = [line(1), line(1), line(1), line(1), line(1)];
+test('успешная запись сбрасывает счётчик: редкие обрывы не останавливают выгрузку', async () => {
+  const api = makeApi({ writes: ['timeout', 'apply', 'timeout', 'apply', 'apply'] });
+  const lines = [1, 2, 3, 4, 5].map((n) => line(1, nth(n)));
   const { outcome } = await push(api, lines);
 
   assert.equal(outcome.stopped, '', 'обрывы не подряд — прогон продолжается');
-  assert.equal(api.state.writes, 5, 'каждая строка получила свою попытку');
-  assert.equal(outcome.sent, 4, 'остальные записи прошли и подтверждены');
-  assert.equal(outcome.unconfirmed.length, 1, 'оборванная строка осталась в очереди с меткой');
+  assert.equal(api.state.writes, 5, 'каждый товар получил свою попытку');
+  assert.equal(outcome.sent, 3, 'остальные записи прошли и подтверждены');
+  assert.equal(outcome.unconfirmed.length, 2, 'оборванные строки остались в очереди с меткой');
+});
+
+test('пакет: несколько сканов одного товара — одна запись вместо нескольких', async () => {
+  const api = makeApi();
+  const { outcome } = await push(api, [line(1), line(2), line(3)]);
+
+  assert.equal(api.state.writes, 1, 'товар слит в одну позицию — один запрос');
+  assert.equal(outcome.sent, 3, 'подтверждены все три строки очереди');
+  assert.equal(api.state.positions.length, 1);
+  assert.equal(api.state.positions[0].quantity, 6, 'в документе суммарное количество');
+});
+
+test('пакет: адресная запись не переписывает чужие позиции документа', async () => {
+  const api = makeApi();
+  api.state.positions = [position('p1', OTHER, 7)];
+
+  const { outcome } = await push(api, [line(2)]);
+
+  assert.equal(outcome.sent, 1);
+  assert.equal(api.state.writes, 1);
+  assert.deepEqual(
+    api.state.positions.map((p) => [p.assortment.meta.href, p.quantity]),
+    [
+      [OTHER, 7],
+      [HREF, 2],
+    ],
+    'чужая строка цела, наша дописана отдельно',
+  );
 });

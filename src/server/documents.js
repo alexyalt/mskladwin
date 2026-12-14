@@ -36,6 +36,7 @@ const {
 const { ApiError } = require('./moysklad');
 const { formatQuantity } = require('./format');
 const { normalizeCode } = require('./buh');
+const batch = require('./batch');
 
 const EPS = LIMITS.EPSILON;
 
@@ -164,6 +165,57 @@ function mergePosition(docJson, product, productHref, quantity) {
     });
   }
   return result;
+}
+
+/**
+ * Meta-ссылка на товар для новой позиции документа.
+ *
+ * Отдельная карточка товара для этого не нужна: сервер принимает `href`, а тип
+ * (товар или модификация) виден из самой ссылки. Именно поэтому пакетная выгрузка
+ * не делает ни одного лишнего `GET` на строку очереди.
+ */
+function assortmentLink(href) {
+  return {
+    meta: {
+      href,
+      type: metaTypeFromHref(href),
+      mediaType: 'application/json',
+    },
+  };
+}
+
+function metaTypeFromHref(href) {
+  return /\/entity\/variant\//.test(String(href || '')) ? 'variant' : 'product';
+}
+
+/**
+ * Позиции документа после успешной адресной записи — новое состояние для кэша.
+ *
+ * Кэш живёт один прогон выгрузки: без него следующая строка видит документ без
+ * наших же правок и считает количество от устаревшей базы.
+ */
+function updatedPositions(docJson, action, quantity, written) {
+  const rows = rowsOf(objOf(docJson, 'positions')).map((row) => ({ ...row }));
+  if (action.kind === 'update') {
+    for (const row of rows) {
+      if (String(row.id) === String(action.positionId)) row.quantity = quantity;
+    }
+    return rows;
+  }
+  const created =
+    written && typeof written === 'object'
+      ? { ...written }
+      : { assortment: assortmentLink(action.group.productHref) };
+  created.quantity = quantity;
+  rows.push(created);
+  return rows;
+}
+
+/** Текст отказа из ответа с кодом 200: МойСклад умеет отвечать `errors` внутри тела. */
+function errorTextOf(json) {
+  if (!json || !Array.isArray(json.errors)) return '';
+  const first = json.errors[0];
+  return first && typeof first.error === 'string' ? first.error : '';
 }
 
 // ---------------------------------------------------------------- репозиторий
@@ -822,10 +874,9 @@ class DocumentRepository {
     const skipped = [];
     const failed = [];
     const unconfirmed = [];
-    // Подряд идущие «неизвестные исходы»: каждый стоит одного таймаута записи, поэтому мёртвая
-    // сеть без счётчика перемалывала бы очередь по минуте на строку, ничего не отправляя.
-    // Дойдя до `SYNC_STALL_LIMIT`, останавливаем прогон: необработанные строки остаются
-    // в очереди нетронутыми — их не касались ни `onSent`, ни `onUnconfirmed`.
+    // Подряд идущие «неизвестные исходы»: каждый стоит одного таймаута записи,
+    // поэтому мёртвая сеть без счётчика перемалывала бы очередь по минуте на строку,
+    // ничего не отправляя. Дойдя до `SYNC_STALL_LIMIT`, останавливаем прогон.
     let stalled = 0;
     let stopped = '';
     const bumpStall = () => {
@@ -836,9 +887,8 @@ class DocumentRepository {
     this.docCache = new Map();
     this.stockProvider = typeof hooks.stockOf === 'function' ? hooks.stockOf : null;
     try {
-      // Документы читаем заранее и параллельно: раньше три `GET` уходили
-      // последовательно, и первая же запись ждала весь этот круг. Дальше
-      // состояние документов держим в кэше прогона и обновляем сами.
+      // Документы читаем заранее и параллельно: пакетной записи нужна база по каждому
+      // документу, и первая же строка не должна ждать три `GET` подряд.
       await Promise.all(
         Object.values(DocumentType)
           .map((type) => docs[type])
@@ -853,85 +903,239 @@ class DocumentRepository {
           skipped.push(...lines);
           continue;
         }
-        for (const line of lines) {
-          onProgress(line);
-          let work = line;
 
-          // Прошлая отправка этой строки закончилась неизвестно — сначала спрашиваем документ.
-          if (work.delivery) {
-            const settled = await this.settleDelivery(doc, work);
-            if (!settled) {
-              unconfirmed.push({ line: work, reason: M.deliveryInFlight(1) });
-              onUnconfirmed(work);
-              if (bumpStall()) {
-                stopped = M.syncStopped(stalled);
-                break perType;
-              }
-              continue;
+        // Остатки строк, у которых прошлая запись применилась частично. Метка снята,
+        // поэтому дальше они пойдут обычной пакетной записью вместе с остальными.
+        const rescued = [];
+        // Строки с неизвестным исходом прошлой записи сначала сверяются с документом:
+        // без этого не понять, какая часть количества уже стоит в позиции.
+        for (const line of lines.filter((item) => item.delivery)) {
+          onProgress(line);
+          const settled = await this.settleDelivery(doc, line);
+          if (!settled) {
+            unconfirmed.push({ line, reason: M.deliveryInFlight(1) });
+            onUnconfirmed(line);
+            if (bumpStall()) {
+              stopped = M.syncStopped(stalled);
+              break perType;
+            }
+            continue;
+          }
+          stalled = 0;
+          if (settled.delivered > EPS) {
+            onSent({ ...line, quantity: settled.delivered });
+            sent += 1;
+          }
+          if (settled.remaining <= EPS) continue;
+          // Подтверждённую часть запекаем, метку снимаем, остаток пойдёт пакетной записью.
+          const rest = { ...line, quantity: settled.remaining, delivery: undefined };
+          onRetained(rest);
+          rescued.push(rest);
+        }
+
+        // Строки без ссылки на товар — старый формат очереди. Их приходится искать по
+        // коду и писать по одной: склеить такие строки можно только после поиска.
+        for (const line of lines.filter((item) => !item.delivery && !item.productHref)) {
+          onProgress(line);
+          const outcome = await this.pushSingleLine(doc, line);
+          if (outcome.status === 'sent') {
+            onSent(line);
+            sent += 1;
+            stalled = 0;
+            continue;
+          }
+          if (outcome.status === 'unconfirmed') {
+            const marked = { ...line, delivery: outcome.delivery };
+            unconfirmed.push({ line: marked, reason: outcome.reason });
+            onUnconfirmed(marked);
+            if (bumpStall()) {
+              stopped = M.syncStopped(stalled);
+              break perType;
+            }
+            continue;
+          }
+          if (outcome.status === 'aborted') throw new ApiError(outcome.reason);
+          failed.push({ line, reason: outcome.reason });
+          stalled = 0;
+        }
+
+        // Пакетная часть: один товар — одна адресная запись, сколько бы раз его ни
+        // отсканировали. Это и есть основная экономия запросов.
+        const batched = lines.filter((item) => !item.delivery && item.productHref);
+        const groups = batch.aggregate([...rescued, ...batched]);
+        if (groups.length === 0) continue;
+        const docJson = await this.documentJson(doc);
+        const rows = batch.rowsOfPositions(rowsOf(objOf(docJson, 'positions')));
+        const { actions, rejects } = batch.plan(rows, groups);
+
+        for (const reject of rejects) {
+          for (const line of reject.group.lines) {
+            onProgress(line);
+            failed.push({ line, reason: M.duplicatePosition(line.name || line.code || '') });
+          }
+        }
+
+        for (const action of actions) {
+          for (const line of action.group.lines) onProgress(line);
+          // Остаток для расхода и перемещения сверяем по локальному снимку: запрос
+          // `report/stock/*` на каждую строку — это как раз то, что растягивало
+          // выгрузку на минуты.
+          const shortage = this.stockGuard(doc, action.group);
+          if (shortage) {
+            for (const line of action.group.lines) failed.push({ line, reason: shortage });
+            continue;
+          }
+          const outcome = await this.writeGroup(doc, docJson, action);
+          if (outcome.status === 'sent') {
+            for (const line of action.group.lines) {
+              onSent(line);
+              sent += 1;
             }
             stalled = 0;
-            if (settled.delivered > EPS) {
-              onSent({ ...work, quantity: settled.delivered });
-              sent += 1;
-            }
-            if (settled.remaining <= EPS) continue;
-            work = { ...work, quantity: settled.remaining, delivery: undefined };
-            // Подтверждённую часть запекаем, метку снимаем, остаток пойдёт обычной записью.
-            onRetained(work);
+            continue;
           }
-
-          let attempt = 0;
-          for (;;) {
-            try {
-              const result = work.productHref
-                ? await this.addItemByHref(doc, work.productHref, work.quantity)
-                : await this.addItem(doc, work.code, work.quantity);
-              if (result && result.confirmed === false) {
-                failed.push({
-                  line: work,
-                  reason: M.deliveryNotConfirmed(result.productName || work.name || work.code),
-                });
-                stalled = 0;
-                break;
-              }
-              // Сразу сообщаем об отправленной строке: если следующая упадёт,
-              // эта не уйдёт повторно.
-              onSent(work);
-              sent += 1;
-              stalled = 0;
-              break;
-            } catch (error) {
-              if (!(error instanceof ApiError)) throw error;
-              if (error.rateLimited && attempt < LIMITS.RATE_RETRIES) {
-                attempt += 1;
-                await new Promise((resolve) => setTimeout(resolve, LIMITS.RATE_PAUSE_MS * attempt));
-                continue;
-              }
-              // Запись с неизвестным исходом: повторять нельзя, помечаем и оставляем в очереди.
-              // Проверяем ДО `abortsBatch`: сеть отвалилась уже после `PUT`, и выбросить ошибку наружу
-              // значило бы потерять метку — следующая синхронизация отправила бы строку вслепую.
-              if (error.delivery) {
-                const marked = { ...work, delivery: error.delivery };
-                unconfirmed.push({ line: marked, reason: error.message });
-                onUnconfirmed(marked);
-                if (bumpStall()) {
-                  stopped = M.syncStopped(stalled);
-                  break perType;
-                }
-                break;
-              }
-              if (error.abortsBatch) throw error;
-              failed.push({ line: work, reason: error.message });
-              stalled = 0;
-              break;
+          if (outcome.status === 'unconfirmed') {
+            for (const line of action.group.lines) {
+              const marked = { ...line, delivery: outcome.delivery };
+              unconfirmed.push({ line: marked, reason: outcome.reason });
+              onUnconfirmed(marked);
             }
+            if (bumpStall()) {
+              stopped = M.syncStopped(stalled);
+              break perType;
+            }
+            continue;
           }
+          if (outcome.status === 'aborted') throw new ApiError(outcome.reason);
+          for (const line of action.group.lines) failed.push({ line, reason: outcome.reason });
+          stalled = 0;
         }
       }
     } finally {
       this.docCache = null;
+      this.stockProvider = null;
     }
     return { sent, skipped, failed, unconfirmed, stopped };
+  }
+
+  /**
+   * Одна строка по старинке: поиск товара и `PUT` всего документа.
+   *
+   * Осталась для двух случаев, где пакетная запись невозможна: строка без ссылки на
+   * товар (старый формат очереди) и остаток после неизвестного исхода. Оба редки,
+   * поэтому лишние запросы здесь уже не влияют на скорость выгрузки.
+   *
+   * @returns {Promise<{status: string, reason?: string, delivery?: object}>}
+   */
+  async pushSingleLine(doc, line) {
+    let attempt = 0;
+    for (;;) {
+      try {
+        const result = line.productHref
+          ? await this.addItemByHref(doc, line.productHref, line.quantity)
+          : await this.addItem(doc, line.code, line.quantity);
+        if (result && result.confirmed === false) {
+          return {
+            status: 'failed',
+            reason: M.deliveryNotConfirmed(result.productName || line.name || line.code),
+          };
+        }
+        return { status: 'sent' };
+      } catch (error) {
+        if (!(error instanceof ApiError)) throw error;
+        if (error.rateLimited && attempt < LIMITS.RATE_RETRIES) {
+          attempt += 1;
+          await new Promise((resolve) => setTimeout(resolve, LIMITS.RATE_PAUSE_MS * attempt));
+          continue;
+        }
+        if (error.delivery) return { status: 'unconfirmed', delivery: error.delivery, reason: error.message };
+        if (error.abortsBatch) return { status: 'aborted', reason: error.message };
+        return { status: 'failed', reason: error.message };
+      }
+    }
+  }
+
+  /**
+   * Проверка остатка перед расходом и перемещением.
+   *
+   * Считается по локальному снимку, без сети. База снимка — это ровно то, что уже
+   * лежит в МойСкладе: подтверждённые строки переносятся в базу по мере выгрузки
+   * (`baked`), поэтому цифра честная. Если товара в снимке нет, проверку пропускаем —
+   * последнее слово за сервером, а отказ по строке вернётся причиной в отчёт.
+   *
+   * @returns {string} текст причины или пустая строка, если писать можно
+   */
+  stockGuard(doc, group) {
+    if (doc.type === DocumentType.SUPPLY) return '';
+    if (!this.stockProvider) return '';
+    const stock = this.stockProvider(doc, group.productHref);
+    if (!stock) return '';
+    const available = Number(stock.source) || 0;
+    if (group.quantity <= available + EPS) return '';
+    return M.insufficient(formatQuantity(Math.max(available, 0)));
+  }
+
+  /**
+   * Запись одной позиции документа.
+   *
+   * Количество абсолютное: сервер получает готовое значение, поэтому повтор после
+   * обрыва не удваивает товар. Ответ проверяем по количеству в позиции — это и есть
+   * подтверждение доставки, отдельный `GET` документа не нужен.
+   *
+   * @returns {Promise<{status: string, reason?: string, delivery?: object}>}
+   */
+  async writeGroup(doc, docJson, action) {
+    if (action.kind === 'keep') return { status: 'sent' };
+    const apiName = DOC[doc.type].apiName;
+    // Маркер доставки: `before` — сколько было до записи, `expect` — сколько должно стать.
+    const delivery = { before: action.target - action.quantity, expect: action.target };
+    let attempt = 0;
+    for (;;) {
+      try {
+        const response =
+          action.kind === 'create'
+            ? await this.api.positionPost(apiName, doc.id, {
+                assortment: assortmentLink(action.group.productHref),
+                quantity: action.target,
+              })
+            : await this.api.positionPut(apiName, doc.id, action.positionId, {
+                quantity: action.target,
+              });
+        // 200 с `errors` внутри — не успех: иначе строка уйдёт в «отправлено» молча.
+        const errorText = errorTextOf(response);
+        if (errorText) return { status: 'failed', reason: errorText };
+        const confirmed = batch.delivered(response, action.target);
+        if (confirmed === false) {
+          const name = (action.group.lines[0] || {}).name || '';
+          return { status: 'failed', reason: M.deliveryNotConfirmed(name) };
+        }
+        if (confirmed === null) {
+          // Количество в ответе не пришло — сверить нечем, исход неизвестен.
+          this.cacheDocument(doc, null);
+          return { status: 'unconfirmed', reason: M.deliveryInFlight(1), delivery };
+        }
+        this.cacheDocument(
+          doc,
+          withPositions(docJson, updatedPositions(docJson, action, action.target, response)),
+        );
+        return { status: 'sent' };
+      } catch (error) {
+        if (!(error instanceof ApiError)) throw error;
+        if (error.rateLimited && attempt < LIMITS.RATE_RETRIES) {
+          attempt += 1;
+          await new Promise((resolve) => setTimeout(resolve, LIMITS.RATE_PAUSE_MS * attempt));
+          continue;
+        }
+        // Исход записи неизвестен: строка живёт до следующей сверки с документом.
+        if (error.unknown) {
+          this.cacheDocument(doc, null);
+          return { status: 'unconfirmed', reason: error.message, delivery };
+        }
+        if (error.abortsBatch) return { status: 'aborted', reason: error.message };
+        this.cacheDocument(doc, null);
+        return { status: 'failed', reason: error.message };
+      }
+    }
   }
 
   /**

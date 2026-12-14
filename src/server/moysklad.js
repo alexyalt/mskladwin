@@ -214,8 +214,27 @@ function createClient(options) {
     documents: (type, filter, expand) =>
       request('GET', `entity/${type}`, { query: { filter, expand } }),
 
-    /** Запись позиций документа. */
+    /**
+     * Запись позиций документа целиком.
+     *
+     * `PUT` всего документа заменяет набор позиций полностью, поэтому при выгрузке
+     * очереди он не используется: им стирается всё, что успели добавить из
+     * веб-интерфейса или со второго терминала. Оставлен для ручных операций.
+     */
     updateDocument: (type, id, body) => request('PUT', `entity/${type}/${id}`, { body }),
+
+    /**
+     * Адресная запись одной позиции: `PUT entity/{type}/{id}/positions/{positionId}`.
+     *
+     * Меняется ровно одна строка документа, остальные не трогаются. Количество
+     * абсолютное — сервер получает готовое значение, а не приращение, поэтому
+     * повторная отправка той же пачки не меняет результат.
+     */
+    positionPut: (type, id, positionId, body) =>
+      request('PUT', `entity/${type}/${id}/positions/${positionId}`, { body }),
+
+    /** Новая позиция документа: `POST entity/{type}/{id}/positions`. */
+    positionPost: (type, id, body) => request('POST', `entity/${type}/${id}/positions`, { body }),
 
     /** Отчёт об остатках: странично, с фильтром по складу или товару. */
     stock: ({ filter, groupBy, offset = 0, limit = LIMITS.PAGE_LIMIT }) =>
