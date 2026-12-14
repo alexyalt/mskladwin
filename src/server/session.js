@@ -1087,7 +1087,17 @@ class Session {
     const pending = this.snapshot.pending;
     if (pending.length === 0) return { sent: 0, skipped: [], failed: [], unconfirmed: [], stopped: '' };
     this.failedKeys = new Set();
+    // Остаток для расхода и перемещения берём из локального снимка, а не запросом на
+    // каждую строку: запрос `report/stock/*` на позицию — это половина времени выгрузки
+    // при лимите «2 запроса в секунду», и ровно он растягивал синхронизацию на минуты.
+    // Окно доверия здесь длиннее, чем у гибрида: офлайн и работает на снимке.
+    const stockOf = hybrid.localStockProvider(
+      this.snapshot,
+      this.now(),
+      hybrid.TUNING.SYNC_STOCK_TRUST_MS,
+    );
     const outcome = await this.repository.pushPending(this.docs, pending, {
+      stockOf,
       onSent: (line) => {
         this.snapshot = offline.baked(this.snapshot, line);
         this.noteOwnMovement(line);

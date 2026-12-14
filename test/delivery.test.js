@@ -306,3 +306,61 @@ test('пакет: адресная запись не переписывает ч
     'чужая строка цела, наша дописана отдельно',
   );
 });
+
+test('остаток для перемещения берётся из снимка: запроса остатков нет', async () => {
+  const api = makeApi();
+  api.stock = async () => {
+    throw new Error('запрос остатков на выгрузке не нужен');
+  };
+  const stockOf = () => ({ source: 5, target: 0 });
+
+  const { outcome } = await push(api, [line(3)], { stockOf });
+
+  assert.equal(outcome.sent, 1, 'остатка хватает — строка уходит');
+  assert.equal(api.state.writes, 1);
+});
+
+test('остатка в снимке не хватает: строка остаётся в очереди с причиной, запись не идёт', async () => {
+  const api = makeApi();
+  const stockOf = () => ({ source: 2, target: 0 });
+
+  const { outcome } = await push(api, [line(5)], { stockOf });
+
+  assert.equal(outcome.sent, 0);
+  assert.equal(outcome.failed.length, 1);
+  assert.match(outcome.failed[0].reason, /Недостаточно товаров/);
+  assert.equal(api.state.writes, 0, 'до сервера нерабочая строка не доходит');
+});
+
+test('товара нет в снимке: проверку остатка делает сервер, а не выгрузка', async () => {
+  const api = makeApi();
+  const stockOf = () => null;
+
+  const { outcome } = await push(api, [line(2)], { stockOf });
+
+  assert.equal(outcome.sent, 1, 'нет данных — не выдумываем отказ');
+  assert.equal(api.state.writes, 1);
+});
+
+test('сотня сканов: запросов по числу товаров, а не по числу строк', async () => {
+  // Реальный день кладовщика: 100 сканов, из них 60 разных товаров.
+  const api = makeApi();
+  let calls = 0;
+  const count = (name) => {
+    const original = api[name].bind(api);
+    api[name] = (...args) => {
+      calls += 1;
+      return original(...args);
+    };
+  };
+  for (const name of ['document', 'positionPut', 'positionPost', 'assortment', 'uoms', 'stock']) {
+    count(name);
+  }
+
+  const pending = [];
+  for (let i = 0; i < 100; i += 1) pending.push(line(1, nth((i % 60) + 1)));
+  const { outcome } = await push(api, pending);
+
+  assert.equal(outcome.sent, 100, 'подтверждены все строки очереди');
+  assert.equal(calls, 61, 'одно чтение документа и по записи на товар: 60 + 1');
+});
