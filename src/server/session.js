@@ -71,9 +71,9 @@ class OfflineStore {
   }
 
   save(snapshot) {
-    const { items, pending, moveId, moveName, savedAt, stockMoment, sourceName, targetName } = snapshot;
+    const { items, pending, moveId, moveName, savedAt, stockMoment, sourceName, targetName, sourceHref, targetHref } = snapshot;
     this._patch({
-      snapshot: { moveId, moveName, savedAt, stockMoment, sourceName, targetName, items, pending },
+      snapshot: { moveId, moveName, savedAt, stockMoment, sourceName, targetName, sourceHref, targetHref, items, pending },
     });
   }
 
@@ -460,30 +460,33 @@ class Session {
   submitOffline(code, quantity, type) {
     const snapshot = this.snapshot;
     if (!hasData(snapshot)) return this.fail(M.offlineNoData);
-    if (!this.docFor(type)) return this.fail(M.documentNotConfigured(DOC[type].title));
+    const doc = this.docFor(type);
+    if (!doc) return this.fail(M.documentNotConfigured(DOC[type].title));
     const item = offline.findItem(snapshot, code);
     if (!item) return this.fail(M.offlineProductMissing(code));
-    const available = offline.available(snapshot, item.href);
-    if (type !== DocumentType.SUPPLY && quantity > available + EPS) {
+    // Сторона склада: документ списания или оприходования может смотреть на второй склад пары,
+    // и тогда остаток берётся по нему. `null` — склад вне пары, снимок о нём ничего не знает.
+    const side = offline.sideOf(snapshot, doc.store && doc.store.href);
+    const available = offline.available(snapshot, item.href, side);
+    if (type !== DocumentType.SUPPLY && available !== null && quantity > available + EPS) {
       return this.fail(M.offlineInsufficient(formatQuantity(Math.max(available, 0))));
     }
     const sourceBefore = offline.sourceQty(snapshot, item.href);
     const targetBefore = offline.targetQty(snapshot, item.href);
-    this.snapshot = offline.withPending(snapshot, {
+    const line = {
       type,
+      side,
       productHref: item.href,
       code: item.code || code,
       name: item.name,
       quantity,
       uom: item.uom,
-    });
+    };
+    this.snapshot = offline.withPending(snapshot, line);
     this.offlineStore.save(this.snapshot);
 
-    let sourceAfter;
-    let targetAfter = 0;
-    if (type === DocumentType.SUPPLY) sourceAfter = sourceBefore + quantity;
-    else sourceAfter = sourceBefore - quantity;
-    if (type === DocumentType.MOVE) targetAfter = targetBefore + quantity;
+    const sourceAfter = sourceBefore + offline.sourceEffect(line);
+    const targetAfter = targetBefore + offline.targetEffect(line);
 
     const buh = this.buhRecord(item, quantity, type);
 

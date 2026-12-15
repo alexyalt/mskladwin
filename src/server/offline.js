@@ -33,6 +33,8 @@ function emptySnapshot() {
     stockMoment: '',
     sourceName: '',
     targetName: '',
+    sourceHref: '',
+    targetHref: '',
     sourceCount: 0,
     sourceTotal: 0,
     targetCount: 0,
@@ -96,6 +98,9 @@ function normalizeSnapshot(raw) {
           // Метка «исход записи неизвестен»: сколько товара было в документе до отправки и сколько
           // должно было стать после. Живёт до первой сверки с документом (`settleDelivery`).
           delivery: normalizeDelivery(line.delivery),
+          // Сторона склада, куда пишет документ этой строки. Очереди прежних версий её не знают —
+          // там единственным складом считался источник пары.
+          side: normalizeSide(line.side),
         }))
         .filter((line) => line.quantity > EPS);
   const snapshot = {
@@ -106,6 +111,8 @@ function normalizeSnapshot(raw) {
     stockMoment: String(raw.stockMoment || ''),
     sourceName: String(raw.sourceName || ''),
     targetName: String(raw.targetName || ''),
+    sourceHref: plainHref(raw.sourceHref),
+    targetHref: plainHref(raw.targetHref),
     items,
     pending,
     unreadable,
@@ -125,15 +132,54 @@ function recompute(snapshot) {
   };
 }
 
-/** Вклад операции в остаток склада, с которого работаем («ИЗ»). */
-function sourceEffect(line) {
-  if (line.type === DocumentType.SUPPLY) return line.quantity;
-  return -line.quantity;
+/**
+ * Сторона склада в паре перемещения «ИЗ» → «В».
+ *
+ * Снимок приложения — это пара складов. Списание и оприходование умеют смотреть на любой из двух,
+ * но не на третий: `NONE` значит «склад вне пары», и остаток по нему неизвестен — ни сторожить,
+ * ни править учёт по нему нельзя.
+ */
+const SIDE = Object.freeze({ SOURCE: 'source', TARGET: 'target', NONE: 'none' });
+
+/** Ссылка без строки запроса: `meta.href` иногда приходит с `?expand=...`. */
+function plainHref(value) {
+  return String(value || '').split('?')[0];
 }
 
-/** Вклад операции в остаток целевого склада («В»); влияет только перемещение. */
+/** Сторона из строки очереди; всё незнакомое считается источником — как было до 2.0.1. */
+function normalizeSide(value) {
+  if (value === SIDE.TARGET) return SIDE.TARGET;
+  if (value === SIDE.NONE) return SIDE.NONE;
+  return SIDE.SOURCE;
+}
+
+/**
+ * Сторона, на которую пишет документ со складом `storeHref`.
+ *
+ * Снимок старого формата складов не знает — для него сохраняется прежнее допущение (источник).
+ * Если склад документа не совпал ни с одним из пары, вернётся `NONE`: книга по нему не ведётся.
+ */
+function sideOf(snapshot, storeHref) {
+  const href = plainHref(storeHref);
+  if (!href) return SIDE.SOURCE;
+  if (plainHref(snapshot.targetHref) === href) return SIDE.TARGET;
+  if (plainHref(snapshot.sourceHref) === href) return SIDE.SOURCE;
+  if (!snapshot.sourceHref && !snapshot.targetHref) return SIDE.SOURCE;
+  return SIDE.NONE;
+}
+
+/** Вклад операции в остаток склада-источника («ИЗ»). */
+function sourceEffect(line) {
+  if (line.type === DocumentType.MOVE) return -line.quantity;
+  if (normalizeSide(line.side) !== SIDE.SOURCE) return 0;
+  return line.type === DocumentType.SUPPLY ? line.quantity : -line.quantity;
+}
+
+/** Вклад операции в остаток целевого склада («В»): перемещение и документы на этом складе. */
 function targetEffect(line) {
-  return line.type === DocumentType.MOVE ? line.quantity : 0;
+  if (line.type === DocumentType.MOVE) return line.quantity;
+  if (normalizeSide(line.side) !== SIDE.TARGET) return 0;
+  return line.type === DocumentType.SUPPLY ? line.quantity : -line.quantity;
 }
 
 function sourceDelta(snapshot, href) {
@@ -164,8 +210,15 @@ function targetQty(snapshot, href) {
   return (item ? item.targetQty : 0) + targetDelta(snapshot, href);
 }
 
-/** Доступно к списанию/перемещению в офлайне с учётом всей очереди. */
-function available(snapshot, href) {
+/**
+ * Доступно к списанию/перемещению в офлайне с учётом всей очереди.
+ *
+ * `null` — по этому складу снимок ничего не знает (склад вне пары): проверять нечем.
+ */
+function available(snapshot, href, side) {
+  const where = normalizeSide(side);
+  if (where === SIDE.TARGET) return targetQty(snapshot, href);
+  if (where === SIDE.NONE) return null;
   return sourceQty(snapshot, href);
 }
 
@@ -335,6 +388,10 @@ module.exports = {
   normalizeSnapshot,
   stockRows,
   recompute,
+  SIDE,
+  plainHref,
+  normalizeSide,
+  sideOf,
   sourceEffect,
   targetEffect,
   sourceDelta,

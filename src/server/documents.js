@@ -37,6 +37,7 @@ const { ApiError } = require('./moysklad');
 const { formatQuantity } = require('./format');
 const { normalizeCode } = require('./buh');
 const batch = require('./batch');
+const offline = require('./offline');
 
 const EPS = LIMITS.EPSILON;
 
@@ -817,6 +818,8 @@ class DocumentRepository {
       stockMoment: moment,
       sourceName: move.store.name,
       targetName: target.name,
+      sourceHref: move.store.href,
+      targetHref: target.href,
       sourceCount: items.filter((item) => item.sourceQty > EPS).length,
       sourceTotal: items.reduce((sum, item) => sum + item.sourceQty, 0),
       targetCount: items.filter((item) => item.targetQty > EPS).length,
@@ -1080,7 +1083,14 @@ class DocumentRepository {
     if (!this.stockProvider) return '';
     const stock = this.stockProvider(doc, group.productHref);
     if (!stock) return '';
-    const available = Number(stock.source) || 0;
+    // Сторож смотрит на тот склад, куда пишет документ: списание со второго склада проверяется
+    // по остатку второго, а не первого. Перемещение всегда берёт со склада-источника.
+    const side = doc.type === DocumentType.MOVE
+      ? offline.SIDE.SOURCE
+      : offline.normalizeSide((group.lines[0] || {}).side);
+    // Склад вне пары: остатка по нему в снимке нет, проверять нечем — последнее слово за сервером.
+    if (side === offline.SIDE.NONE) return '';
+    const available = Number(side === offline.SIDE.TARGET ? stock.target : stock.source) || 0;
     if (group.quantity <= available + EPS) return '';
     return M.insufficient(formatQuantity(Math.max(available, 0)));
   }
