@@ -194,10 +194,6 @@ function createApp(options) {
       await session.clearJournal();
       return session.state();
     },
-    'POST /api/alerts/clear': () => {
-      session.clearAlerts();
-      return session.state();
-    },
     // Остатки склада из локальной копии — окно подбора товара по названию в офлайне.
     'POST /api/offline/stock': (body) => session.stockPicker(body.side),
     'POST /api/sync': async () => {

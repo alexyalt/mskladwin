@@ -45,7 +45,7 @@
       <legend>Сверка с бухгалтерским учётом</legend>
       <label class="check">
         <input type="checkbox" id="f-buh">
-        Проводить сверку с БУ (csv) — в офлайн-режиме
+        Проводить сверку с БУ (csv) — по снимку остатков
       </label>
       <label id="buh-file-row">Файл CSV (buh_code;buh_qty;scan_qty;ms_stock;buh_left)
         <input name="buhFile" id="f-buh-file" type="text" spellcheck="false" placeholder="buh.csv — рядом с EXE, в папке data или полный путь">
@@ -183,15 +183,6 @@
     <button type="button" data-doc="SUPPLY" role="radio">опр <kbd>F2</kbd></button>
     <button type="button" data-doc="LOSS" role="radio">спис <kbd>F3</kbd></button>
   </nav>
-
-  <!-- Предупреждения фонового режима: расхождения остатков и отказы сервера -->
-  <div class="alerts card" id="alerts" hidden>
-    <div class="alerts-head">
-      <h2 id="alerts-title">Внимание</h2>
-      <button type="button" id="alerts-close" title="Скрыть предупреждения">×</button>
-    </div>
-    <ul id="alerts-list"></ul>
-  </div>
 
   <div class="result card" id="result" aria-live="polite">
     <div class="result-line" id="result-line"></div>

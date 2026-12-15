@@ -209,22 +209,8 @@ test('вне офлайна названия складов — обычный �
   assert.match(doc.getElementById('doc-stores').textContent, /Основной склад → Первый/);
 });
 
-test('переключателей режимов на экране нет, предупреждения остаются', async (t) => {
-  const withAlert = {
-    ...OFFLINE_STATE,
-    alerts: [
-      {
-        id: 1,
-        level: 'warn',
-        kind: 'stock',
-        title: 'Расхождение остатков: 1',
-        lines: ['Товар «Гвоздь 3×70»: было 98, стало 88'],
-        sound: true,
-      },
-    ],
-    alertSeq: 1,
-  };
-  const { w } = await render('2.1.1', withAlert);
+test('переключателей режимов и панели предупреждений на экране нет', async (t) => {
+  const { w } = await render('2.2.0', OFFLINE_STATE);
   t.after(() => w.close());
   const doc = w.document;
 
@@ -234,9 +220,9 @@ test('переключателей режимов на экране нет, пр
   assert.equal(doc.getElementById('hybrid-state'), null, 'метка фонового режима осталась в разметке');
   assert.ok(doc.body.classList.contains('offline'), 'работа по снимку должна быть видна и без переключателя');
 
-  const card = doc.getElementById('alerts');
-  assert.equal(card.hidden, false);
-  assert.equal(doc.querySelectorAll('#alerts-list .alert').length, 1);
+  // Панель предупреждений убрана целиком: наполнять её было нечем с тех пор, как ушёл фоновый цикл.
+  assert.equal(doc.getElementById('alerts'), null, 'карточка предупреждений осталась в разметке');
+  assert.equal(doc.getElementById('alerts-close'), null, 'крестик панели предупреждений остался в разметке');
 });
 
 test('живой лог синхронизации виден, пока идёт обмен с сервером', async (t) => {

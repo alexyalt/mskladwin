@@ -16,8 +16,6 @@
   var inflight = 0;
   var highlightTimer = null;
   var pollTimer = null;
-  var lastAlertSeq = 0;
-  var firstAlertsRender = true;
   var screen = 'settings';
   var labelsReturn = 'settings';
 
@@ -91,8 +89,6 @@
         scan: [[1200, 0.05]],
         success: [[880, 0.08], [1320, 0.1]],
         error: [[300, 0.25], [220, 0.25]],
-        // Предупреждение о расхождении остатков: две ноты вверх, слышно поверх шума склада.
-        alert: [[660, 0.12], [990, 0.12], [660, 0.12], [990, 0.18]],
       }[kind] || [[440, 0.1]];
       var t = audio.currentTime;
       tones.forEach(function (tone) {
@@ -100,7 +96,7 @@
         var gain = audio.createGain();
         osc.type = kind === 'error' ? 'square' : 'sine';
         osc.frequency.value = tone[0];
-        gain.gain.setValueAtTime(kind === 'alert' ? 0.25 : 0.15, t);
+        gain.gain.setValueAtTime(0.15, t);
         gain.gain.exponentialRampToValueAtTime(0.001, t + tone[1]);
         osc.connect(gain).connect(audio.destination);
         osc.start(t);
@@ -564,7 +560,6 @@
     $('label-button').hidden = !(next.settings && next.settings.printServer);
     $('queue-info').textContent = off && next.pendingCount > 0 ? 'жирным — ещё не выгружено в МойСклад' : '';
 
-    renderAlerts(next);
     renderResult(next.result);
     renderJournal(next.journal || []);
     $('progress').hidden = inflight === 0 && !next.syncing;
@@ -592,48 +587,6 @@
       })
       .join('\n');
     box.scrollTop = box.scrollHeight;
-  }
-
-  /**
-   * Предупреждения фонового режима: расхождения остатков и отказы сервера. Звук — только на новые
-   * записи и никогда на первом рендере: при запуске экран не должен трезвонить о старом расхождении.
-   */
-  function renderAlerts(next) {
-    var box = $('alerts');
-    var list = $('alerts-list');
-    if (!box || !list) return;
-    var alerts = next.alerts || [];
-    list.textContent = '';
-    alerts.forEach(function (alert) {
-      var item = document.createElement('li');
-      item.className = 'alert alert-' + (alert.level || 'info');
-      var head = document.createElement('div');
-      head.className = 'alert-head';
-      head.textContent = alert.title || '';
-      item.appendChild(head);
-      (alert.lines || []).forEach(function (line) {
-        var text = document.createElement('div');
-        text.className = 'alert-line';
-        text.textContent = line;
-        item.appendChild(text);
-      });
-      list.appendChild(item);
-    });
-    box.hidden = alerts.length === 0;
-
-    var seq = next.alertSeq || 0;
-    if (!firstAlertsRender && seq > lastAlertSeq) {
-      var fresh = alerts.filter(function (alert) {
-        return (alert.id || 0) > lastAlertSeq;
-      });
-      var silent = fresh.length > 0 && fresh.every(function (alert) {
-        return alert.sound === false;
-      });
-      if (!silent) beep('alert');
-    }
-    // Сервер сбрасывает предупреждения вместе со счётчиком — иначе экран молчал бы до перезапуска.
-    lastAlertSeq = seq;
-    firstAlertsRender = false;
   }
 
   function renderResult(result) {
@@ -1008,16 +961,6 @@
       });
     });
 
-    var alertsClose = $('alerts-close');
-    if (alertsClose) {
-      alertsClose.addEventListener('click', function () {
-        api('POST', '/api/alerts/clear', {})
-          .then(render)
-          .catch(function () {
-            /* скрыть предупреждения — не критичная операция */
-          });
-      });
-    }
     $('sync-button').addEventListener('click', function () {
       command('/api/sync', {}).then(focusCode);
     });

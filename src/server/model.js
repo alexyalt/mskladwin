@@ -129,14 +129,14 @@ const M = Object.freeze({
   storeMismatch: (docTitle, docStore, bookStore) =>
     `Документ ${docTitle} создан на складе «${docStore}», а остатки ведутся по складу «${bookStore}»`,
   offlineNoData:
-    'Локальная копия остатков не загружена. Выключите и снова включите «Офлайн» при наличии связи.',
+    'Локальная копия остатков не загружена. Нажмите «⇅ Синхр.» при наличии связи.',
   offlineProductMissing: (code) => `Товара с кодом «${code}» нет в локальной копии остатков`,
   offlineInsufficient: (available) => `Недостаточно товаров в локальной копии (доступно: ${available})`,
   removeOfflineAlreadySent:
     'Эта позиция уже выгружена в МойСклад. Удалить её можно в онлайн-режиме.',
   journalCleared: 'Журнал очищен',
   journalClearedPending: (n) => `Удалено неотправленных офлайн-позиций: ${n}`,
-  offlineNoSnapshot: 'Синхронизаций ещё не было. Остатки загружаются при включении «Офлайн».',
+  offlineNoSnapshot: 'Синхронизаций ещё не было — остатки ещё не читались. Нажмите «⇅ Синхр.».',
   syncNothing: 'Очередь пуста',
   syncDone: (n) => `Выгружено позиций: ${n}`,
   syncAutoDone: (n) => `Офлайн выключен. Выгружено позиций: ${n}`,
@@ -161,11 +161,9 @@ const M = Object.freeze({
   /** Даты документов перепутаны местами: книга уже уменьшена перемещением. */
   offlineMomentReversed:
     'Дата списания и оприходования позже перемещения: остаток исходного склада уже уменьшен перемещением',
-  offlineLoadFailed: (reason) => `Офлайн не включён — не удалось загрузить остатки: ${reason}`,
+  offlineLoadFailed: (reason) => `Остатки не обновлены — не удалось прочитать книгу: ${reason}`,
   offlineLoadFailedOld: (reason, savedAt) =>
     `Остатки не обновлены (${reason}). Работа по копии от ${savedAt}`,
-  offlineOffNothing: 'Офлайн выключен',
-  offlineRemnantsCleared: 'Локальные остатки удалены',
   offlineSummary: (name, count, total) => `${name} — ${count} наим. — ${total}`,
   offlinePendingInSnapshot: (n) => `Не передано в документы: ${n} поз.`,
   noConnection: 'Нет связи с сервером МойСклад. Проверьте интернет.',

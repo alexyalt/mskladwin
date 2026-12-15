@@ -170,9 +170,6 @@ class Session {
 
     /** Живой прогресс синхронизации: свежие строки сверху, на экран отдаём в обратном порядке. */
     this.live = [];
-    /** Предупреждения для экрана: расхождения остатков и отказы сервера. */
-    this.alerts = [];
-    this.alertSeq = 0;
 
     // Лимит журнала живёт в настройках (`journalLimit`), а не в коде — держим его рядом с записями.
     this.journalMax = limitOf(this.settings.load().journalLimit);
@@ -215,8 +212,6 @@ class Session {
       docType: this.docType,
       offline: this.offline,
       live: this.live.slice().reverse(),
-      alerts: this.alerts.slice(0, 20),
-      alertSeq: this.alertSeq,
       syncing: this.syncing,
       busy: this.mutex.busy,
       pendingCount: snapshot.pending.length,
@@ -348,6 +343,8 @@ class Session {
       const repository = new DocumentRepository(this.clientFactory(next));
       const move = await repository.findDocument(DocumentType.MOVE, next.moveInput);
       const extra = [];
+      // Документ не нашёлся и остатки не прочитались — разные беды с разным заголовком на экране.
+      const docWarnings = [];
       const warnings = [];
       for (const [type, value] of [
         [DocumentType.SUPPLY, next.supplyInput],
@@ -358,13 +355,27 @@ class Session {
           extra.push(await repository.findDocument(type, value));
         } catch (error) {
           if (!(error instanceof ApiError)) throw error;
-          warnings.push(`${DOC[type].title}: ${error.message}`);
+          docWarnings.push(`${DOC[type].title}: ${error.message}`);
         }
       }
       this.offlineStore.saveDocs([move, ...extra]);
       this.open(repository, move, next);
+      // Снимок остатков — сразу при запуске: переключателя «Офлайн» больше нет, и до первой синхронизации
+      // книга иначе пуста, а скан отвечает «товара нет в локальной копии». Сеть при этом не обязательна:
+      // любая ошибка чтения остатков оставляет приложение рабочим — книга старая, запись пойдёт в очередь.
+      try {
+        await this.loadFreshSnapshot();
+      } catch (error) {
+        warnings.push(M.offlineLoadFailed(messageOf(error)));
+      }
+      warnings.unshift(...docWarnings);
       if (warnings.length > 0) {
-        this.result = { kind: 'synced', message: 'Документ не найден', detail: warnings.join('\n'), error: true };
+        this.result = {
+          kind: 'synced',
+          message: docWarnings.length > 0 ? 'Документ не найден' : 'Остатки не загружены',
+          detail: warnings.join('\n'),
+          error: true,
+        };
       }
       return { warnings };
     });
@@ -600,26 +611,25 @@ class Session {
 
   // ------------------------------------------------------------ офлайн и синхронизация
 
-  /** Запись в список предупреждений для экрана. */
-  addAlert(alert) {
-    this.alertSeq += 1;
-    const entry = {
-      id: this.alertSeq,
-      at: this.now(),
-      level: alert.level || 'info',
-      kind: alert.kind || 'info',
-      title: String(alert.title || ''),
-      lines: (alert.lines || []).map(String).filter((line) => line.trim()),
-      sound: alert.sound !== false,
-    };
-    this.alerts.unshift(entry);
-    if (this.alerts.length > localstock.TUNING.MAX_ALERTS) this.alerts.length = localstock.TUNING.MAX_ALERTS;
-    return entry;
-  }
-
-  clearAlerts() {
-    this.alerts = [];
-    return this.result;
+  /**
+   * Перечитать остатки с сервера и заменить локальную книгу.
+   *
+   * Без мьютекса: зовётся из `start` (там он уже взят) и из `sync`. Очередь неотправленного переживает
+   * перечитывание — она живёт отдельно от книги и переносится как есть.
+   */
+  async loadFreshSnapshot() {
+    const fresh = await this.repository.loadSnapshot(
+      this.move,
+      this.docs[DocumentType.SUPPLY],
+      this.docs[DocumentType.LOSS],
+    );
+    this.snapshot = { ...fresh, pending: this.offlineStore.load().pending };
+    this.offlineStore.save(this.snapshot);
+    this.logEvent(
+      `книга обновлена: ${this.snapshot.sourceName} — ${this.snapshot.sourceCount} наим., ` +
+        `${this.snapshot.targetName} — ${this.snapshot.targetCount} наим.`,
+    );
+    return this.snapshot;
   }
 
   /** Кнопка синхронизации (только офлайн): выгрузить очередь и перечитать остатки. */
@@ -635,17 +645,7 @@ class Session {
         // человека работать по вчерашним остаткам с ощущением, что он синхронизировался.
         // `markAllSent` — только ниже: он отмечает журнал отправленным, и при непустой очереди это была
         // бы ложь, по которой интерфейс перестал бы показывать неотправленные сканы.
-        const fresh = await this.repository.loadSnapshot(
-          this.move,
-          this.docs[DocumentType.SUPPLY],
-          this.docs[DocumentType.LOSS],
-        );
-        this.snapshot = { ...fresh, pending: this.offlineStore.load().pending };
-        this.offlineStore.save(this.snapshot);
-        this.logEvent(
-          `книга обновлена: ${this.snapshot.sourceName} — ${this.snapshot.sourceCount} наим., ` +
-            `${this.snapshot.targetName} — ${this.snapshot.targetCount} наим.`,
-        );
+        await this.loadFreshSnapshot();
         const time = formatTime(this.stampSync());
         if (this.snapshot.pending.length > 0) return this.reportLeftovers(outcome, time);
         this.markAllSent();
