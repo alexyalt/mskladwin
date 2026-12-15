@@ -11,8 +11,6 @@
   --accent-text: #ffffff;
   --error: #c62828;
   --offline: #8e24aa;
-  /* Гибрид: свой цвет, чтобы режим отличался от простого офлайна с первого взгляда. */
-  --hybrid: #00695c;
   /* Предупреждения фонового режима: расхождения остатков и мягкие отказы сервера. */
   --warn: #ef9a00;
   font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
@@ -66,16 +64,8 @@ pre { white-space: pre-wrap; margin: 0; font: inherit; }
 
 .switch { flex-direction: row; align-items: center; gap: 6px; color: var(--text); font-size: 14px; cursor: pointer; }
 body.offline .switch span { color: var(--offline); font-weight: 600; }
-/* Гибрид: отдельный цвет, чтобы режим отличался от простого офлайна с первого взгляда. */
-.switch.hybrid span { color: var(--muted); }
-/* В офлайне подпись гибрида не должна красть цвет офлайна: гибрид ведь выключен. */
-body.offline .switch.hybrid span { color: var(--muted); font-weight: 400; }
-body.hybrid .switch.hybrid span { color: var(--hybrid); font-weight: 700; }
-body.hybrid .switch:not(.hybrid) span { color: var(--muted); font-weight: 400; }
-.hybrid-state { color: var(--hybrid); font-size: 13px; font-variant-numeric: tabular-nums; }
-.hybrid-state.warn { color: var(--error); }
 
-/* Предупреждения фонового режима: расхождения остатков и отказы выгрузки. */
+/* Предупреждения: расхождения остатков и отказы выгрузки. */
 .alerts { border-color: var(--warn); background: #fffaf0; }
 .alerts-head { display: flex; align-items: center; gap: 12px; }
 .alerts-head h2 { margin: 0; flex: 1; color: #b26a00; }
@@ -182,3 +172,41 @@ fieldset.extra legend { padding: 0 6px; color: var(--muted); font-size: 13px; }
 label.rate { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 6px; margin-top: 0; font-size: 13px; color: var(--muted); }
 label.rate input { width: 64px; padding: 2px 4px; }
 .hint.error { color: var(--error); }
+
+/* ------------------------------------------------------------------ синхронизация
+
+   Кнопка заметнее прочих: она единственная, после которой данные уходят в МойСклад и книга
+   меняется, и её жмут перед работой в вебе. Отдельный цвет — чтобы не искать глазами. */
+#sync-button { background: #e8f1fd; border-color: var(--accent); color: var(--accent); font-weight: 600; }
+#sync-button:hover:not(:disabled) { background: #d7e7fb; }
+#sync-button:disabled { opacity: 0.75; }
+
+/* Пока идёт обмен с сервером, кнопка залита акцентом и пульсирует: видно, что нажатие принято. */
+#sync-button.syncing {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  animation: sync-pulse 1.1s ease-in-out infinite;
+}
+@keyframes sync-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.6; }
+}
+
+/* Живой лог: что происходит на самом деле, по строке на шаг. */
+.sync-live {
+  flex: 1 1 280px;
+  min-width: 220px;
+  max-height: 88px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--muted);
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: pre-line;
+}

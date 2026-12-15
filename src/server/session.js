@@ -18,7 +18,7 @@ const { DocumentType, DOC, LIMITS, M } = require('./model');
 const { ApiError, createClient } = require('./moysklad');
 const { DocumentRepository } = require('./documents');
 const offline = require('./offline');
-const hybrid = require('./hybrid');
+const localstock = require('./localstock');
 const { presenceKind, markText } = require('./buh-check');
 const { JsonFile } = require('./store');
 const { Journal, limitOf } = require('./journal');
@@ -26,6 +26,8 @@ const { formatQuantity, withUom, parseQuantity, formatTime } = require('./format
 const { BuhBook } = require('./buh');
 
 const EPS = LIMITS.EPSILON;
+/** Сколько строк живого прогресса держим для экрана. */
+const LIVE_LIMIT = 24;
 
 /** Последовательное выполнение асинхронных операций. */
 class Mutex {
@@ -138,11 +140,19 @@ class Session {
     this.settings = deps.settings;
     this.offlineStore = new OfflineStore(deps.offlinePath);
     this.journal = new Journal(deps.journalPath);
-    this.clientFactory = deps.clientFactory || ((s) => createClient({ login: s.login, password: s.password }));
+    this.clientFactory =
+      deps.clientFactory ||
+      ((s) =>
+        createClient({
+          login: s.login,
+          password: s.password,
+          // Каждый запрос к МойСкладу виден в живом логе и в журнале дня.
+          onEvent: (event) => this.logRequest(event),
+        }));
     this.now = deps.now || (() => Date.now());
     this.mutex = new Mutex();
-    /** Период фонового цикла; в тестах подменяется, в бою — `hybrid.TUNING`. */
-    this.hybridIntervalMs = deps.hybridIntervalMs || 0;
+    /** Журнал дня на диске; в тестах его может не быть — живой лог тогда только в памяти. */
+    this.dailyLog = deps.dailyLog || null;
     // Сверка с бухучётом: имя файла из настроек → абсолютный путь (решает bootstrap).
     this.resolveBuhPath = deps.resolveBuhPath || ((name) => name);
     this.buhBook = null;
@@ -158,23 +168,8 @@ class Session {
     this.result = { kind: 'idle' };
     this.syncing = false;
 
-    // --- гибридный режим: локальное сканирование + сеть в фоне
-    /** `online` | `offline` | `hybrid`. В гибриде `offline` тоже true: работа идёт по снимку. */
-    this.mode = 'online';
-    this.hybrid = false;
-    this.hybridTimer = null; // интервал тихих циклов
-    this.hybridFlushTimer = null; // отложенная выгрузка после скана
-    this.hybridBusy = false; // защита от наложения циклов
-    this.hybridCursor = 0; // курсор догрузки остатков
-    this.hybridBackoffUntil = 0; // пауза после серии отказов сервера
-    this.hybridStatus = { at: 0, pushed: 0, refreshed: 0, changes: 0, pending: 0, error: '' };
-    /**
-     * Наши уже подтверждённые движения (`href` → {source, target, at}). Нужны сверке, чтобы отличить
-     * чужую правку от собственной выгрузки, которую отчёт МойСклада мог ещё не увидеть.
-     */
-    this.ownMovements = new Map();
-    /** Первый цикл сверки после загрузки снимка: база подтягивается к серверу молча. */
-    this.hybridCalibrate = false;
+    /** Живой прогресс синхронизации: свежие строки сверху, на экран отдаём в обратном порядке. */
+    this.live = [];
     /** Предупреждения для экрана: расхождения остатков и отказы сервера. */
     this.alerts = [];
     this.alertSeq = 0;
@@ -196,14 +191,6 @@ class Session {
    * Если лимит уменьшили, лишние записи уходят из памяти и с диска сразу, чтобы счётчик в интерфейсе
    * и `journal.json` не разошлись.
    */
-  /**
-   * Режим даты снимка из настроек: `corrections` — книга на момент списания и оприходования (правки уже
-   * учтены, перемещение ещё нет), `move` — на момент перемещения, как было до 2.0.0.
-   */
-  momentOptions() {
-    return { momentMode: this.settings.load().stockMomentMode };
-  }
-
   applyJournalLimit() {
     const limit = limitOf(this.settings.load().journalLimit);
     if (limit === this.journalMax) return;
@@ -227,9 +214,7 @@ class Session {
       ),
       docType: this.docType,
       offline: this.offline,
-      mode: this.mode,
-      hybrid: this.hybrid,
-      hybridStatus: { ...this.hybridStatus, busy: this.hybridBusy },
+      live: this.live.slice().reverse(),
       alerts: this.alerts.slice(0, 20),
       alertSeq: this.alertSeq,
       syncing: this.syncing,
@@ -390,48 +375,23 @@ class Session {
     this.repository = repository;
     this.move = move;
     this.docs = { ...this.offlineStore.docs(), [DocumentType.MOVE]: move };
-    this.stopHybrid();
-    // Гибрид держится на том же снимке, что и офлайн, поэтому для остальной
-    // логики он и есть офлайн: локальное сканирование, очередь, окно остатков.
-    const hybridOn = settings.hybridMode === true;
-    this.offline = settings.offlineMode === true || hybridOn;
+    // Режимов больше нет: работа всегда идёт по локальному снимку, а сеть трогает только
+    // синхронизация. `settings` остаётся в подписи — открытие документов и лимит журнала.
+    this.offline = true;
     // Настройки могли поменять на экране, пока документы были закрыты, — лимит перечитываем.
     this.applyJournalLimit();
     this.snapshot = this.offlineStore.load();
-    // Остатки, оставшиеся с прошлого офлайна, не нужны: при включении они грузятся заново.
-    if (!this.offline && this.snapshot.pending.length === 0 && hasData(this.snapshot)) {
-      this.offlineStore.clearRemnants();
-      this.snapshot = this.offlineStore.load();
-    }
     if (!this.docFor(this.docType)) this.docType = DocumentType.MOVE;
     this.failedKeys = new Set();
     this.result = { kind: 'idle' };
     this.started = true;
-    this.mode = this.offline ? 'offline' : 'online';
-    // Перезапуск в гибриде: снимок уже на диске, остатки заново не качаем —
-    // просто продолжаем выгрузку и сверку в фоне.
-    if (hybridOn && hasData(this.snapshot)) {
-      this.hybrid = true;
-      this.mode = 'hybrid';
-      this.ownMovements.clear();
-      this.hybridCalibrate = true;
-      this.hybridStatus = {
-        at: this.now(),
-        pushed: 0,
-        refreshed: 0,
-        changes: 0,
-        pending: this.snapshot.pending.length,
-        error: '',
-      };
-      this.startHybridWorker();
-      this.scheduleHybridFlush();
-    }
+    // Шаги чтения остатков и записи попадают в живой лог: репозиторий сообщает о прогрессе.
+    if (this.repository) this.repository.trace = (text) => this.logEvent(text);
   }
 
   /** Возврат на экран настроек. Очередь и журнал остаются на диске. */
   stop() {
     return this.mutex.run(async () => {
-      this.stopHybrid();
       this.started = false;
       this.result = { kind: 'idle' };
     });
@@ -498,10 +458,6 @@ class Session {
     const targetAfter = targetBefore + offline.targetEffect(line);
 
     const buh = this.buhRecord(item, quantity, type);
-
-    // Гибрид: скан посчитан локально — это уже ответ пользователю. Сеть
-    // трогаем только чтобы выгрузить пачку, и не здесь, а отложенно.
-    this.scheduleHybridFlush();
 
     return this.onAdded({
       buh,
@@ -644,328 +600,6 @@ class Session {
 
   // ------------------------------------------------------------ офлайн и синхронизация
 
-  setOffline(on) {
-    return this.mutex.run(async () => {
-      this.requireStarted();
-      if (!on) {
-        this.stopHybrid();
-        if (typeof this.settings.setHybridMode === 'function') this.settings.setHybridMode(false);
-      }
-      if (on === this.offline) return this.result;
-      return on ? this.enableOffline() : this.disableOffline();
-    });
-  }
-
-  /**
-   * Переключение режима работы: `online` | `offline` | `hybrid`.
-   *
-   * `hybrid` — надстройка над офлайном: тот же локальный снимок и та же
-   * очередь, но выгрузка и сверка остатков идут в фоне, а не по кнопке.
-   * Поэтому `offline` в гибриде остаётся `true`, и весь путь сканирования,
-   * окно остатков и журнал работают без изменений.
-   */
-  setMode(mode) {
-    const wanted = mode === 'hybrid' || mode === 'offline' ? mode : 'online';
-    return this.mutex.run(async () => {
-      this.requireStarted();
-      if (wanted !== 'hybrid') {
-        this.stopHybrid();
-        if (typeof this.settings.setHybridMode === 'function') this.settings.setHybridMode(false);
-      }
-      if (wanted === 'hybrid') {
-        if (this.hybrid && this.offline) return this.result;
-        return this.enableHybrid();
-      }
-      if (wanted === 'offline') {
-        // Из гибрида в ручной офлайн: остатки уже загружены, гасим только фон.
-        if (this.offline) return this.result;
-        return this.enableOffline();
-      }
-      if (!this.offline) return this.result;
-      return this.disableOffline();
-    });
-  }
-
-  /**
-   * Включение гибрида: один раз грузим остатки тем же путём, что и офлайн,
-   * и дальше работаем по ним, а сеть уводим в фон.
-   */
-  async enableHybrid() {
-    const result = await this.enableOffline();
-    // Остатки не загрузились — гибрид включать не на чем: работаем как раньше.
-    if (!this.offline) {
-      this.result = result.error
-        ? { ...result, message: M.hybridOnFailed(String(result.message || '').split('\n')[0]) }
-        : result;
-      return this.result;
-    }
-    this.hybrid = true;
-    this.mode = 'hybrid';
-    if (typeof this.settings.setHybridMode === 'function') this.settings.setHybridMode(true);
-    this.hybridBackoffUntil = 0;
-    this.hybridCalibrate = true;
-    this.ownMovements.clear();
-    this.hybridStatus = {
-      at: this.now(),
-      pushed: 0,
-      refreshed: 0,
-      changes: 0,
-      pending: this.snapshot.pending.length,
-      error: '',
-    };
-    this.startHybridWorker();
-    // Очередь, оставшаяся с прошлого раза, уходит сразу, не ожидая первого цикла.
-    this.scheduleHybridFlush();
-    const title = M.hybridOn(formatTime(this.offlineStore.lastSyncAt()));
-    const summary = this.summaryLines();
-    const saved = this.offlineStore.lastSyncLines();
-    this.result = { kind: 'synced', message: [title, ...summary].join('\n'), detail: '', error: false };
-    this.saveSyncResult([title, ...(saved.length ? saved : summary)]);
-    return this.result;
-  }
-
-  /** Гасит фоновый цикл. Возвращает `true`, если гибрид был включён. */
-  stopHybrid() {
-    if (this.hybridFlushTimer) {
-      clearTimeout(this.hybridFlushTimer);
-      this.hybridFlushTimer = null;
-    }
-    if (this.hybridTimer) {
-      clearInterval(this.hybridTimer);
-      this.hybridTimer = null;
-    }
-    const was = this.hybrid;
-    this.hybrid = false;
-    this.hybridBusy = false;
-    if (was) this.mode = this.offline ? 'offline' : 'online';
-    return was;
-  }
-
-  startHybridWorker() {
-    if (this.hybridTimer) {
-      clearInterval(this.hybridTimer);
-      this.hybridTimer = null;
-    }
-    const every = Math.max(1000, Number(this.hybridIntervalMs) || hybrid.TUNING.INTERVAL_MS);
-    this.hybridTimer = setInterval(() => {
-      this.hybridTick().catch(() => {
-        /* цикл не должен ронять приложение: ошибки уходят в предупреждения */
-      });
-    }, every);
-    if (this.hybridTimer.unref) this.hybridTimer.unref();
-  }
-
-  /**
-   * Отложенная выгрузка после скана: несколько подряд идущих позиций уезжают
-   * одной порцией. Скан при этом не ждёт сети — он уже посчитан локально.
-   */
-  scheduleHybridFlush() {
-    if (!this.hybrid || this.hybridFlushTimer) return;
-    this.hybridFlushTimer = setTimeout(() => {
-      this.hybridFlushTimer = null;
-      this.hybridTick().catch(() => {});
-    }, hybrid.TUNING.DEBOUNCE_MS);
-    if (this.hybridFlushTimer.unref) this.hybridFlushTimer.unref();
-  }
-
-  /**
-   * Один фоновый цикл: порция выгрузки, затем порция сверки остатков.
-   *
-   * Каждая порция берёт мьютекс отдельно. Скан, пришедший во время порции,
-   * встаёт в очередь `Mutex` и выполняется раньше следующей — поэтому ввод
-   * не ждёт весь прогон, а только текущую порцию.
-   */
-  async hybridTick() {
-    if (!this.hybrid || !this.started || !this.repository) return;
-    if (this.hybridBusy) return;
-    if (this.now() < this.hybridBackoffUntil) return;
-    this.hybridBusy = true;
-    try {
-      await this.mutex.run(() => this.hybridPush());
-      await this.mutex.run(() => this.hybridRefresh());
-    } catch (error) {
-      this.noteHybridError(messageOf(error));
-    } finally {
-      this.hybridBusy = false;
-    }
-  }
-
-  /** Порция выгрузки очереди: только первые `CHUNK` строк, чтобы не держать мьютекс. */
-  async hybridPush() {
-    if (!this.hybrid) return;
-    if (typeof this.repository.pushPending !== 'function') return;
-    const pending = this.snapshot.pending;
-    this.hybridStatus.pending = pending.length;
-    if (pending.length === 0) return;
-    const slice = pending.slice(0, hybrid.TUNING.CHUNK);
-    // Остаток для проверки берём из снимка: он и есть серверный остаток плюс
-    // уже отправленное. Если снимок старый, провайдер вернёт `null` и запрос
-    // уйдёт на сервер — как в обычной синхронизации.
-    const stockOf = hybrid.localStockProvider(this.snapshot, this.now());
-    this.syncing = true;
-    try {
-      const outcome = await this.repository.pushPending(this.docs, slice, {
-        stockOf,
-        onSent: (line) => {
-          this.snapshot = offline.baked(this.snapshot, line);
-          this.noteOwnMovement(line);
-          this.offlineStore.save(this.snapshot);
-          this.markSent(line.type, line.productHref);
-        },
-        onRetained: (line) => {
-          this.snapshot = offline.replaceLine(this.snapshot, line);
-          this.offlineStore.save(this.snapshot);
-        },
-        onUnconfirmed: (line) => {
-          this.snapshot = offline.markUnconfirmed(this.snapshot, line);
-          this.offlineStore.save(this.snapshot);
-        },
-      });
-      this.failedKeys = new Set(outcome.failed.map((item) => keyOf(item.line.type, item.line.productHref)));
-      this.hybridStatus.pushed += outcome.sent;
-      this.hybridStatus.pending = this.snapshot.pending.length;
-      this.hybridStatus.error = '';
-      if (outcome.sent > 0) {
-        this.hybridStatus.at = this.stampSync();
-        this.saveSyncResult([M.syncDone(outcome.sent), this.pendingLeft()]);
-      }
-      const refused = outcome.failed.length + (outcome.unconfirmed || []).length;
-      if (refused > 0) {
-        // Не повторяем одни и те же отказы каждые 20 секунд: ждём, пока
-        // пользователь разберётся, и не забиваем предупреждения.
-        this.hybridBackoffUntil = this.now() + hybrid.TUNING.BACKOFF_MS;
-        this.addAlert({
-          level: 'error',
-          kind: 'push',
-          title: M.hybridPushFailed(refused, DOC[slice[0].type].title),
-          lines: [
-            ...outcome.failed.slice(0, 3).map((item) => `${DOC[item.line.type].letter} ${item.line.code}: ${item.reason}`),
-            ...(outcome.unconfirmed || []).slice(0, 2).map((item) => `${DOC[item.line.type].letter} ${item.line.code}: ${item.reason}`),
-            this.pendingLeft(),
-          ],
-          sound: true,
-        });
-      }
-      if (outcome.stopped) this.noteHybridError(outcome.stopped);
-    } catch (error) {
-      this.hybridBackoffUntil = this.now() + hybrid.TUNING.BACKOFF_MS;
-      this.noteHybridError(messageOf(error));
-    } finally {
-      this.syncing = false;
-    }
-  }
-
-  /**
-   * Порция сверки остатков: товары из очереди и последних сканов, по обоим
-   * складам, на момент снимка. Полный отчёт по складу не перекачиваем.
-   */
-  async hybridRefresh() {
-    if (!this.hybrid) return;
-    if (typeof this.repository.hybridStock !== 'function') return;
-    if (!this.move || !this.move.store) return;
-    const hrefs = hybrid.watchHrefs(this.snapshot, this.entries);
-    if (hrefs.length === 0) return;
-    const pick = hybrid.pickRefresh(hrefs, this.hybridCursor);
-    this.hybridCursor = pick.cursor;
-    const stores = [this.move.store.href, this.move.target ? this.move.target.href : null].filter(Boolean);
-    // Дату сверки выбирает база. Если книга взята на дату корректировок (00:58), спрашиваем отчёт на ту же
-    // дату: проведённое перемещение (01:00) уже сняло факт с исходного склада, и в отчёте «на сейчас»
-    // каждый перемещённый товар выглядел бы потерей. Если книга взята на дату перемещения — наоборот,
-    // спрашиваем «на сейчас»: наша выгрузка всегда позже этой даты и в отчёт на неё не попадает, сверка
-    // видела бы расхождение по каждой отсканированной позиции.
-    const moment = this.snapshot.stockMomentKind === 'corrections' ? this.snapshot.stockMoment : '';
-    const fresh = new Map();
-    for (const href of pick.hrefs) {
-      try {
-        const byStore = await this.repository.hybridStock(hybrid.hrefMetaType(href), href, stores, moment);
-        fresh.set(href, {
-          source: byStore.get(stores[0]) || 0,
-          target: stores[1] ? byStore.get(stores[1]) || 0 : 0,
-        });
-      } catch (error) {
-        // Сверка вспомогательная: недоступная строка не отменяет уже полученные.
-        this.hybridStatus.error = messageOf(error);
-        if (fresh.size === 0) return;
-        break;
-      }
-    }
-    if (fresh.size === 0) return;
-    const now = this.now();
-    this.pruneOwnMovements(now);
-    const slack = hybrid.slackOf(this.snapshot, this.ownMovements.values(), now);
-    const { snapshot, changes } = hybrid.applyStock(this.snapshot, fresh, { slack });
-    this.snapshot = snapshot;
-    this.offlineStore.save(this.snapshot);
-    this.hybridStatus.refreshed = fresh.size;
-    this.hybridStatus.changes = changes.length;
-    // Первый цикл после загрузки остатков — калибровка: снимок мог быть снят раньше, и разница
-    // с текущим остатком это ещё не чужая правка, а устаревшая база. Подтягиваем молча.
-    const calibrate = this.hybridCalibrate;
-    this.hybridCalibrate = false;
-    if (changes.length === 0 || calibrate) return;
-    this.raiseDrift(changes);
-  }
-
-  /** Запоминает наше движение, запёкшееся в базу: отчёт может показать его не сразу. */
-  noteOwnMovement(line) {
-    if (!line || !line.productHref) return;
-    const entry = this.ownMovements.get(line.productHref) || { source: 0, target: 0, at: 0 };
-    entry.source += offline.sourceEffect(line);
-    entry.target += offline.targetEffect(line);
-    entry.at = this.now();
-    this.ownMovements.set(line.productHref, entry);
-  }
-
-  /** Выбрасывает допуски, которые уже не могут быть «свежей выгрузкой». */
-  pruneOwnMovements(now) {
-    const limit = hybrid.TUNING.OWN_GRACE_MS;
-    for (const [href, entry] of this.ownMovements) {
-      if (!(now - entry.at <= limit)) this.ownMovements.delete(href);
-    }
-  }
-
-  /** Предупреждение о расхождении: звук на экране и текст с цифрами. */
-  raiseDrift(changes) {
-    // Внимание требуют только потери: товара стало меньше, чем мы рассчитывали. Приход чужой
-    // поставки показывает тот же экран, но без звука — это не ошибка кладовщика.
-    const risky = changes.filter((change) => hybrid.isRisk(change));
-    const grown = changes.filter((change) => !hybrid.isRisk(change));
-    const text = (change) => hybrid.changeText(change, hybrid.sideTitle(change.side, this.snapshot));
-    if (risky.length > 0) {
-      const lines = risky.slice(0, 5).map(text);
-      if (risky.length > lines.length) lines.push(`…и ещё ${risky.length - lines.length}`);
-      this.addAlert({
-        level: 'warn',
-        kind: 'drift',
-        title: M.hybridDriftTitle(risky.length),
-        lines,
-        sound: true,
-      });
-    }
-    if (grown.length > 0) {
-      const lines = grown.slice(0, 3).map(text);
-      if (grown.length > lines.length) lines.push(`…и ещё ${grown.length - lines.length}`);
-      this.addAlert({
-        level: 'info',
-        kind: 'drift',
-        title: M.hybridGrownTitle(grown.length),
-        lines,
-        sound: false,
-      });
-    }
-  }
-
-  noteHybridError(reason) {
-    this.hybridStatus.error = reason;
-    this.addAlert({
-      level: 'error',
-      kind: 'sync',
-      title: M.syncAborted(reason),
-      lines: [this.pendingLeft(), 'Данные сохранены локально, повтор будет автоматическим.'],
-      sound: false,
-    });
-  }
-
   /** Запись в список предупреждений для экрана. */
   addAlert(alert) {
     this.alertSeq += 1;
@@ -979,86 +613,12 @@ class Session {
       sound: alert.sound !== false,
     };
     this.alerts.unshift(entry);
-    if (this.alerts.length > hybrid.TUNING.MAX_ALERTS) this.alerts.length = hybrid.TUNING.MAX_ALERTS;
+    if (this.alerts.length > localstock.TUNING.MAX_ALERTS) this.alerts.length = localstock.TUNING.MAX_ALERTS;
     return entry;
   }
 
   clearAlerts() {
     this.alerts = [];
-    return this.result;
-  }
-
-  async enableOffline() {
-    this.syncing = true;
-    try {
-      const fresh = await this.repository.loadSnapshot(
-        this.move,
-        this.docs[DocumentType.SUPPLY],
-        this.docs[DocumentType.LOSS],
-        this.momentOptions(),
-      );
-      // Неотправленная очередь переживает перезагрузку остатков.
-      this.snapshot = { ...fresh, pending: this.offlineStore.load().pending };
-      this.offlineStore.save(this.snapshot);
-      this.applyOffline(true);
-      const title = M.offlineLoaded(formatTime(this.stampSync()));
-      const summary = this.summaryLines();
-      this.saveSyncResult([title, ...summary]);
-      this.result = { kind: 'synced', message: [title, ...summary].join('\n'), detail: '', error: false };
-    } catch (error) {
-      const reason = messageOf(error);
-      this.snapshot = this.offlineStore.load();
-      if (hasData(this.snapshot)) {
-        this.applyOffline(true);
-        this.result = {
-          kind: 'synced',
-          message: M.offlineLoadFailedOld(reason, formatTime(this.snapshot.savedAt)),
-          detail: '',
-          error: true,
-        };
-      } else {
-        this.applyOffline(false);
-        this.syncFail(M.offlineLoadFailed(reason));
-      }
-    } finally {
-      this.syncing = false;
-    }
-    return this.result;
-  }
-
-  async disableOffline() {
-    this.stopHybrid();
-    this.snapshot = this.offlineStore.load();
-    if (this.snapshot.pending.length === 0) return this.goOnline(0);
-    this.syncing = true;
-    try {
-      const outcome = await this.pushQueue();
-      if (this.snapshot.pending.length === 0) return this.goOnline(outcome.sent);
-      return this.reportLeftovers(outcome);
-    } catch (error) {
-      const lines = [M.syncAutoFailed(messageOf(error)), this.pendingLeft()];
-      this.stampSync();
-      this.saveSyncResult(lines);
-      return this.syncFail(lines[0], lines[1]);
-    } finally {
-      this.syncing = false;
-    }
-  }
-
-  goOnline(sent) {
-    this.stopHybrid();
-    this.mode = 'online';
-    this.offlineStore.clearRemnants();
-    this.snapshot = this.offlineStore.load();
-    this.failedKeys = new Set();
-    this.markAllSent();
-    this.applyOffline(false);
-    const message = sent > 0 ? M.syncAutoDone(sent) : M.offlineOffNothing;
-    if (sent > 0) {
-      this.stampSync();
-      this.saveSyncResult([message, M.offlineRemnantsCleared]);
-    }
-    this.result = { kind: 'synced', message, detail: M.offlineRemnantsCleared, error: false };
     return this.result;
   }
 
@@ -1068,6 +628,7 @@ class Session {
       this.requireStarted();
       this.syncing = true;
       try {
+        this.logEvent(`синхронизация: в очереди ${this.snapshot.pending.length}`);
         const outcome = await this.pushQueue();
         // Остатки перечитываем всегда, даже если часть строк не ушла. Синхронизацию жмут перед работой
         // в вебе именно за свежей книгой; оставить в этом случае старый снимок — значит отправить
@@ -1078,10 +639,13 @@ class Session {
           this.move,
           this.docs[DocumentType.SUPPLY],
           this.docs[DocumentType.LOSS],
-          this.momentOptions(),
         );
         this.snapshot = { ...fresh, pending: this.offlineStore.load().pending };
         this.offlineStore.save(this.snapshot);
+        this.logEvent(
+          `книга обновлена: ${this.snapshot.sourceName} — ${this.snapshot.sourceCount} наим., ` +
+            `${this.snapshot.targetName} — ${this.snapshot.targetCount} наим.`,
+        );
         const time = formatTime(this.stampSync());
         if (this.snapshot.pending.length > 0) return this.reportLeftovers(outcome, time);
         this.markAllSent();
@@ -1095,6 +659,7 @@ class Session {
         this.result = { kind: 'synced', message: [title, ...summary].join('\n'), detail: '', error: false };
         return this.result;
       } catch (error) {
+        this.logEvent(`синхронизация прервана: ${messageOf(error)}`);
         const lines = [M.syncAborted(messageOf(error)), this.pendingLeft()];
         this.stampSync();
         this.saveSyncResult(lines);
@@ -1107,22 +672,25 @@ class Session {
 
   async pushQueue() {
     const pending = this.snapshot.pending;
-    if (pending.length === 0) return { sent: 0, skipped: [], failed: [], unconfirmed: [], stopped: '' };
+    if (pending.length === 0) {
+      this.logEvent('выгрузка: очередь пуста');
+      return { sent: 0, skipped: [], failed: [], unconfirmed: [], stopped: '' };
+    }
+    this.logEvent(`выгрузка: ${pending.length} строк`);
     this.failedKeys = new Set();
     // Остаток для расхода и перемещения берём из локального снимка, а не запросом на
     // каждую строку: запрос `report/stock/*` на позицию — это половина времени выгрузки
     // при лимите «2 запроса в секунду», и ровно он растягивал синхронизацию на минуты.
     // Окно доверия здесь длиннее, чем у гибрида: офлайн и работает на снимке.
-    const stockOf = hybrid.localStockProvider(
+    const stockOf = localstock.localStockProvider(
       this.snapshot,
       this.now(),
-      hybrid.TUNING.SYNC_STOCK_TRUST_MS,
+      localstock.TUNING.SYNC_STOCK_TRUST_MS,
     );
     const outcome = await this.repository.pushPending(this.docs, pending, {
       stockOf,
       onSent: (line) => {
         this.snapshot = offline.baked(this.snapshot, line);
-        this.noteOwnMovement(line);
         this.offlineStore.save(this.snapshot);
         this.markSent(line.type, line.productHref);
       },
@@ -1185,11 +753,29 @@ class Session {
     return lines;
   }
 
-  applyOffline(on) {
-    this.offline = on;
-    if (!on) this.mode = 'online';
-    else if (!this.hybrid) this.mode = 'offline';
-    this.settings.setOfflineMode(on);
+  /**
+   * Строка прогресса: на экран (живой лог у кнопки синхронизации) и в журнал дня на диск.
+   *
+   * Оба вывода сделаны одним методом намеренно: то, что человек видит во время выгрузки, и то,
+   * что останется в файле, не должны расходиться. Раньше о прогрессе можно было судить только
+   * по неподвижной надписи «идёт синхронизация».
+   */
+  logEvent(text) {
+    const line = String(text == null ? '' : text).trim();
+    if (!line) return;
+    const at = this.now();
+    this.live.unshift({ at, time: formatTime(at), text: line });
+    if (this.live.length > LIVE_LIMIT) this.live.length = LIVE_LIMIT;
+    if (this.dailyLog) this.dailyLog.write(line);
+  }
+
+  /** Запрос к МойСкладу одной строкой: метод, путь, код ответа и время. */
+  logRequest(event) {
+    const method = String((event && event.method) || 'GET');
+    const path = String((event && event.path) || '').replace(/^\/+/, '').slice(0, 120);
+    const ms = Number(event && event.ms) || 0;
+    const status = event && event.status ? String(event.status) : event && event.error ? 'ошибка' : '—';
+    this.logEvent(`${method} ${path} → ${status}${ms ? ` (${ms} мс)` : ''}`);
   }
 
   pendingLeft() {
@@ -1233,6 +819,9 @@ class Session {
     });
     if (this.entries.length > this.journalMax) this.entries.length = this.journalMax;
     this.persistJournal();
+    this.logEvent(
+      `скан ${DOC[added.docType].letter}: ${added.productCode} ${added.productName} × ${formatQuantity(added.quantity)}`,
+    );
   }
 
   dropEntry(seq) {

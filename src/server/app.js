@@ -194,16 +194,6 @@ function createApp(options) {
       await session.clearJournal();
       return session.state();
     },
-    'POST /api/offline': async (body) => {
-      await session.setOffline(body.enabled === true);
-      return session.state();
-    },
-    // Режим работы: online | offline | hybrid. Гибрид — локальный снимок плюс
-    // фоновая выгрузка и сверка остатков; см. `session.setMode`.
-    'POST /api/mode': async (body) => {
-      await session.setMode(String(body.mode || 'online'));
-      return session.state();
-    },
     'POST /api/alerts/clear': () => {
       session.clearAlerts();
       return session.state();
@@ -237,11 +227,7 @@ function createApp(options) {
       if (body.voiceOrder !== undefined) next.voiceOrder = body.voiceOrder;
       if (body.voiceSpeakers !== undefined) next.voiceSpeakers = body.voiceSpeakers;
       if (body.markTexts !== undefined) next.markTexts = body.markTexts;
-      if (body.stockMomentMode !== undefined) next.stockMomentMode = body.stockMomentMode;
       settings.save(next);
-      // Режим даты снимка действует со следующего снимка: переснимать остатки по смене поля не будем —
-      // это запросы к серверу, а работающий склад не должен ждать. Какая дата в снимке сейчас, видно в
-      // итоге загрузки.
       // Лимит журнала применяется сразу: если его уменьшили, лишние записи уходят из памяти и с диска.
       session.applyJournalLimit();
       if (voice) {

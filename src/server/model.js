@@ -154,17 +154,6 @@ const M = Object.freeze({
   syncPendingLeft: (n) => `Осталось в очереди: ${n} поз.`,
   syncAborted: (reason) => `Синхронизация прервана: ${reason}`,
   offlineLoaded: (time) => `Остатки загружены ${time}`,
-  // --- гибридный режим: работа по снимку, сеть в фоне
-  hybridOn: (time) => `Гибрид включён: остатки загружены ${time}, выгрузка идёт в фоне`,
-  hybridOff: 'Гибрид выключен',
-  hybridOnFailed: (reason) => `Гибрид не включён — остатки не загрузились: ${reason}`,
-  hybridTickDone: (line) => (line ? `Фон: ${line}` : 'Фон: изменений нет'),
-  hybridPushFailed: (n, reason) => `Фон: сервер не принял ${n} поз. — ${reason}`,
-  hybridDriftTitle: (n) => `Расхождение остатков: ${n}`,
-  hybridGrownTitle: (n) => `Остатки изменились: ${n}`,
-  hybridDriftLine: (text) => text,
-  hybridRefreshFailed: (reason) => `Фон: остатки не сверены — ${reason}`,
-  hybridNoSnapshot: 'Гибрид требует загруженных остатков. Включите его при наличии связи.',
   offlineStockMoment: (moment, kind) =>
     kind === 'corrections'
       ? `Остатки на дату списания и оприходования: ${moment}`

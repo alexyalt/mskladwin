@@ -108,7 +108,7 @@ const doc = (type, storeHref, storeName) => ({
   target: type === DocumentType.MOVE ? { href: TARGET, name: 'Склад Б' } : null,
 });
 
-/** Провайдер остатков из снимка: как `hybrid.localStockProvider`, но с фиксированной парой складов. */
+/** Провайдер остатков из снимка: как `localstock.localStockProvider`, но с фиксированной парой складов. */
 function stockProvider(source, target, sourceHref = STORE, sourceName = 'Склад А') {
   const provider = () => ({ source, target });
   provider.sourceHref = sourceHref;

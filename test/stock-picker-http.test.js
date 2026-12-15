@@ -60,7 +60,7 @@ function harness(t, { withSnapshot = true } = {}) {
         },
       },
       move,
-      { offlineMode: false },
+      {},
     );
     boot.session.started = true;
   }
@@ -83,8 +83,9 @@ async function client(t, options) {
 
 test('POST /api/offline/stock отдаёт остатки исходного склада с учётом очереди', async (t) => {
   const { boot, call } = await client(t);
-  const enabled = await call('POST', '/api/offline', { enabled: true });
-  assert.equal(enabled.status, 200);
+  // Книга остатков приходит синхронизацией: отдельной команды включения офлайна больше нет.
+  const loaded = await call('POST', '/api/sync', {});
+  assert.equal(loaded.status, 200);
 
   // Одна позиция уже ушла в очередь: остаток должен уменьшиться, ноль — скрыться.
   await call('POST', '/api/scan', { code: '00001', quantity: '4', docType: DocumentType.MOVE });
@@ -108,7 +109,7 @@ test('POST /api/offline/stock отдаёт остатки исходного с�
 
 test('POST /api/offline/stock отдаёт остатки целевого склада', async (t) => {
   const { call } = await client(t);
-  await call('POST', '/api/offline', { enabled: true });
+  await call('POST', '/api/sync', {});
 
   const response = await call('POST', '/api/offline/stock', { side: 'target' });
   const data = await response.json();

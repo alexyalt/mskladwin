@@ -16,7 +16,6 @@
   var inflight = 0;
   var highlightTimer = null;
   var pollTimer = null;
-  var hybridTimer = null;
   var lastAlertSeq = 0;
   var firstAlertsRender = true;
   var screen = 'settings';
@@ -56,34 +55,7 @@
     pollTimer = null;
   }
 
-  /**
-   * В гибриде сеть работает без участия пользователя: очередь выгружается и остатки сверяются
-   * в фоне. Экран узнаёт об этом только опросом, поэтому в гибриде держим тихий опрос и вне команд —
-   * иначе расхождение остатков и отказ сервера появились бы лишь после следующего скана.
-   */
-  var HYBRID_POLL_MS = 3000;
-
-  function startHybridWatch() {
-    if (hybridTimer) return;
-    hybridTimer = setInterval(function () {
-      if (inflight > 0) return; // команда в работе — её ответ сам обновит экран
-      api('GET', '/api/state')
-        .then(function (next) {
-          if (inflight === 0) render(next);
-        })
-        .catch(function () {
-          /* фоновый опрос не должен мешать работе */
-        });
-    }, HYBRID_POLL_MS);
-  }
-
-  function stopHybridWatch() {
-    if (!hybridTimer) return;
-    clearInterval(hybridTimer);
-    hybridTimer = null;
-  }
-
-  // ------------------------------------------------------------------ API
+    // ------------------------------------------------------------------ API
 
   function api(method, path, body) {
     var options = { method: method, headers: {}, credentials: 'same-origin' };
@@ -323,7 +295,6 @@
     $('f-mark-orphan').value = markTexts.orphan || '';
     $('f-voice-name-length').value = settings.voiceNameLength == null ? 30 : settings.voiceNameLength;
     $('f-journal-limit').value = settings.journalLimit == null ? 200 : settings.journalLimit;
-    $('f-stock-moment').value = settings.stockMomentMode === 'move' ? 'move' : 'corrections';
     $('f-voice-python').value = settings.voicePython || '';
     $('f-voice-model').value = settings.voiceModel || '';
     $('f-voice-speaker').value = settings.voiceSpeaker || '';
@@ -512,7 +483,6 @@
       voiceScenarios: selectedScenarios(),
       voiceNameLength: parseInt($('f-voice-name-length').value, 10) || 0,
       journalLimit: parseInt($('f-journal-limit').value, 10) || 0,
-      stockMomentMode: $('f-stock-moment').value,
       voiceRates: selectedRates(),
       voiceOrder: selectedOrder(),
       voiceSpeakers: selectedSpeakers(),
@@ -577,63 +547,51 @@
       b.title = docs[type] ? docs[type].title + ' № ' + docs[type].name : 'Документ не задан в настройках';
     });
 
-    var off = next.offline;
-    // Режим приходит с сервера одним полем; старые сборки присылали только `offline`.
-    var mode = next.mode || (off ? 'offline' : 'online');
-    var isHybrid = mode === 'hybrid';
+    // Режимов больше нет: приложение всегда работает по локальному снимку, а сеть трогает только
+    // кнопка синхронизации. `off` остаётся для экрана настроек, где рабочего экрана ещё нет.
+    var off = next.offline !== false;
     document.body.classList.toggle('offline', off);
-    document.body.classList.toggle('hybrid', isHybrid);
-    // В гибриде переключатель офлайн-режима выключен и заблокирован: режим один, `offline` тут лишь
-    // означает «работаем по снимку», а сеть живёт в фоне.
-    $('offline-toggle').checked = mode === 'offline';
-    $('offline-toggle').disabled = next.syncing || isHybrid;
-    var hybridToggle = $('hybrid-toggle');
-    if (hybridToggle) {
-      hybridToggle.checked = isHybrid;
-      hybridToggle.disabled = next.syncing;
-    }
-    renderHybridState(isHybrid, next.hybridStatus);
     $('sync-button').hidden = !off;
     $('sync-button').disabled = next.syncing;
+    // Пока идёт обмен с сервером, кнопка залита акцентом: видно, что нажатие принято.
+    $('sync-button').classList.toggle('syncing', Boolean(next.syncing));
     $('export-button').hidden = !off;
     $('sync-time').hidden = !off;
     $('sync-time').textContent = next.lastSyncText;
-    // В гибриде счётчик очереди уже внутри метки фонового режима — второй раз не показываем.
-    $('pending-label').hidden = !(off && !isHybrid && next.pendingCount > 0);
+    $('pending-label').hidden = !(off && next.pendingCount > 0);
     $('pending-label').textContent = 'не передано: ' + next.pendingCount;
+    renderSyncLive(next);
     $('label-button').hidden = !(next.settings && next.settings.printServer);
     $('queue-info').textContent = off && next.pendingCount > 0 ? 'жирным — ещё не выгружено в МойСклад' : '';
 
     renderAlerts(next);
-    // Экран узнаёт о работе фона только опросом, поэтому в гибриде он идёт всегда,
-    // а не только пока висит команда.
-    if (isHybrid) startHybridWatch();
-    else stopHybridWatch();
-
     renderResult(next.result);
     renderJournal(next.journal || []);
     $('progress').hidden = inflight === 0 && !next.syncing;
   }
 
   /**
-   * Метка фонового режима: сколько выгружено, сколько остатков сверено и сколько ещё в очереди.
-   * Отказ сети важнее цифр — он и красится, иначе экран показывал бы бодрые нули при мёртвом сервере.
+   * Живой лог синхронизации: последние шаги и запросы, свежие снизу.
+   *
+   * Смысл — отличить «работает» от «повисло». Раньше на весь обмен была одна надпись, и на длинной
+   * очереди она не менялась минутами.
    */
-  function renderHybridState(isHybrid, status) {
-    var label = $('hybrid-state');
-    if (!label) return;
-    status = status || {};
-    label.hidden = !isHybrid;
-    if (!isHybrid) {
-      label.textContent = '';
-      label.classList.remove('warn');
+  function renderSyncLive(next) {
+    var box = $('sync-live');
+    if (!box) return;
+    var lines = next.live || [];
+    if (lines.length === 0) {
+      box.hidden = true;
+      box.textContent = '';
       return;
     }
-    var failed = String(status.error || '');
-    label.classList.toggle('warn', failed !== '');
-    label.textContent = failed
-      ? failed
-      : 'выгружено ' + (status.pushed || 0) + ' · сверено ' + (status.refreshed || 0) + ' · в очереди ' + (status.pending || 0);
+    box.hidden = false;
+    box.textContent = lines
+      .map(function (entry) {
+        return entry.text;
+      })
+      .join('\n');
+    box.scrollTop = box.scrollHeight;
   }
 
   /**
@@ -883,24 +841,7 @@
     });
   }
 
-  function toggleOffline() {
-    var wanted = $('offline-toggle').checked;
-    $('offline-toggle').checked = state ? state.offline : false; // пока сервер не подтвердит
-    command('/api/mode', { mode: wanted ? 'offline' : 'online' }).then(focusCode);
-  }
-
-  /**
-   * Гибрид: один раз качаем остатки, дальше скан идёт по локальной копии,
-   * а очередь и сверка остатков работают в фоне. Выключение возвращает онлайн
-   * и выгружает остаток очереди — как обычное выключение офлайна.
-   */
-  function toggleHybrid() {
-    var wanted = $('hybrid-toggle').checked;
-    $('hybrid-toggle').checked = state ? state.mode === 'hybrid' : false;
-    command('/api/mode', { mode: wanted ? 'hybrid' : 'online' }).then(focusCode);
-  }
-
-  function openExport() {
+    function openExport() {
     api('GET', '/api/export').then(function (data) {
       if (data.empty) {
         toast(data.emptyMessage);
@@ -1024,7 +965,6 @@
     // Лимит журнала сохраняем сразу: его меняют, не закрывая экран настроек.
     $('f-journal-limit').addEventListener('change', saveExtras);
     // Момент снимка меняют перед загрузкой остатков — сохраняем сразу, экран настроек может быть закрыт.
-    $('f-stock-moment').addEventListener('change', saveExtras);
     voiceBoxes().forEach(function (box) {
       box.addEventListener('change', saveExtras);
     });
@@ -1068,9 +1008,6 @@
       });
     });
 
-    $('offline-toggle').addEventListener('change', toggleOffline);
-    var hybridToggle = $('hybrid-toggle');
-    if (hybridToggle) hybridToggle.addEventListener('change', toggleHybrid);
     var alertsClose = $('alerts-close');
     if (alertsClose) {
       alertsClose.addEventListener('click', function () {

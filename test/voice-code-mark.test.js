@@ -206,9 +206,10 @@ async function offlineSession(dir, settingsPatch) {
   session.open(
     { loadSnapshot: async () => snapshot(), pushPending: async () => ({ sent: 0, skipped: [], failed: [] }) },
     move,
-    { offlineMode: false },
+    {},
   );
-  await session.setOffline(true);
+  // Книга грузится синхронизацией: переключателя офлайн-режима больше нет.
+  await session.sync();
   return session;
 }
 

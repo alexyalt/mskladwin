@@ -118,9 +118,10 @@ async function makeSession(options = {}) {
     journalPath: path.join(dir, 'journal.json'),
   });
   const { repository, releaseGate, atGate } = makeRepository(options);
-  session.open(repository, move, { offlineMode: false });
+  session.open(repository, move, {});
   session.started = true;
-  await session.setOffline(true);
+  // Снимок приходит синхронизацией с пустой очередью: отдельного включения офлайна нет.
+  await session.sync();
 
   const count = options.count || 5;
   for (let i = 1; i <= count; i += 1) {

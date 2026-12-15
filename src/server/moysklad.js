@@ -149,6 +149,23 @@ function createClient(options) {
       }
     }
 
+    const startedAt = Date.now();
+    /** Один запрос — одна строка журнала. Ошибка журнала не должна ломать запрос. */
+    const notify = (status, errorText) => {
+      if (typeof options.onEvent !== 'function') return;
+      try {
+        options.onEvent({
+          method,
+          path: pathName,
+          status,
+          ms: Date.now() - startedAt,
+          error: errorText || '',
+        });
+      } catch {
+        // журнал не участвует в обмене
+      }
+    };
+
     await limiter.acquire();
 
     const headers = {
@@ -171,6 +188,7 @@ function createClient(options) {
     try {
       response = await fetch(url, { method, headers, body: payload, signal: timeoutSignal(timeoutMs) });
     } catch (error) {
+      notify(0, isTimeout(error) ? 'таймаут' : 'нет связи');
       throw new ApiError(isTimeout(error) ? timeoutMessage() : M.noConnection, { cause: error });
     }
 
@@ -178,8 +196,10 @@ function createClient(options) {
     try {
       text = await response.text();
     } catch (error) {
+      notify(response.status, 'тело ответа не прочиталось');
       throw new ApiError(isTimeout(error) ? timeoutMessage() : M.noConnection, { cause: error });
     }
+    notify(response.status, response.ok ? '' : text.slice(0, 120));
     if (!response.ok) {
       throw new ApiError(httpMessage(response.status, text), {
         status: response.status,

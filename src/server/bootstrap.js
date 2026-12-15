@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { resolveDataDir, dataFiles } = require('./paths');
+const { createDailyLog } = require('./dailylog');
 const { SettingsStore } = require('./settings');
 const { Session } = require('./session');
 const { createApp } = require('./app');
@@ -75,6 +76,26 @@ function bootstrap(options) {
   const settings = new SettingsStore(files.settings, options.cipher || null);
   // Папка EXE: рядом с ней лежат CSV сверки и `sileroTTS` (python, модель).
   const baseDir = options.baseDir || resolved.base || path.dirname(resolved.dataDir);
+  // Журнал дня лежит рядом с программой, как и просили: папка `logs` в каталоге EXE. Так — только
+  // для собранного portable: в разработке и в тестах `baseDir` может быть родителем каталога данных
+  // (`/tmp`), и журналы разных запусков смешались бы в одном месте. Если писать рядом нельзя
+  // (Program Files, read-only носитель) — каталог данных, он уже проверен на запись.
+  const logsDir = (() => {
+    if (!resolved.portable) return files.logs;
+    const near = path.join(baseDir, 'logs');
+    try {
+      fs.mkdirSync(near, { recursive: true });
+      const probe = path.join(near, `.write-test-${process.pid}`);
+      fs.writeFileSync(probe, 'ok');
+      fs.rmSync(probe, { force: true });
+      return near;
+    } catch {
+      return files.logs;
+    }
+  })();
+  // Самую старую дату убираем сразу при запуске, не дожидаясь первой записи.
+  const dailyLog = createDailyLog({ dir: logsDir });
+  dailyLog.prune();
   const buhPath = (name) => {
     if (!name || path.isAbsolute(name)) return resolveBuhPath(resolved.dataDir, name);
     const nearExe = resolveBuhPath(baseDir, name);
@@ -82,6 +103,7 @@ function bootstrap(options) {
     return resolveBuhPath(resolved.dataDir, name);
   };
   const session = new Session({
+    dailyLog,
     settings,
     offlinePath: files.offline,
     journalPath: files.journal,
@@ -114,6 +136,7 @@ function bootstrap(options) {
     `[bootstrap] msklad-portable ${options.version}, данные: ${resolved.dataDir}` +
       (resolved.fallback ? ' (рядом с EXE писать нельзя — запасной каталог)' : ''),
   );
+  console.log(`[bootstrap] журнал дня: ${logsDir} (${dailyLog.file()})`);
   return { app, session, settings, voice, files, logger, ...resolved, baseDir };
 }
 

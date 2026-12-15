@@ -97,7 +97,7 @@ test('GET /api/state отвечает, пока POST /api/sync ещё выпол
       },
     },
     move,
-    { offlineMode: false },
+    {},
   );
   session.started = true;
 
@@ -111,7 +111,8 @@ test('GET /api/state отвечает, пока POST /api/sync ещё выпол
       body: body === undefined ? undefined : JSON.stringify(body),
     }).then((response) => response.json());
 
-  await call('POST', '/api/offline', { enabled: true });
+  // Книга остатков приходит синхронизацией с пустой очередью: отдельной команды «включить офлайн» нет.
+  await call('POST', '/api/sync', {});
   for (let i = 1; i <= 5; i += 1) {
     await call('POST', '/api/scan', { code: `0000${i}`, quantity: '2', docType: DocumentType.MOVE });
   }
@@ -130,5 +131,6 @@ test('GET /api/state отвечает, пока POST /api/sync ещё выпол
   const after = await call('GET', '/api/state');
   assert.equal(after.pendingCount, 0);
   assert.equal(after.syncing, false);
-  assert.equal(settings.load().offlineMode, true, 'офлайн-режим не должен выключаться сам');
+  assert.equal(after.offline, true, 'работа по снимку не должна выключаться сама');
+  assert.equal(after.live.length > 0, true, 'живой лог синхронизации должен остаться на экране');
 });

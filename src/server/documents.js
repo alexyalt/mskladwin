@@ -633,30 +633,6 @@ class DocumentRepository {
   }
 
   /**
-   * Остатки одного товара на нескольких складах на заданный момент — точечно.
-   *
-   * Гибридному циклу нужны единицы товаров, а не весь склад: полный отчёт по
-   * складу (страницами по 1000 строк) — это и есть та самая долгая загрузка,
-   * которую режим обходит. Один запрос на склад, как в `stockOf`.
-   */
-  async hybridStock(metaType, productHref, storeHrefs, moment = '') {
-    const key = metaType === 'variant' ? 'variant' : 'product';
-    const result = new Map();
-    for (const storeHref of storeHrefs.filter(Boolean)) {
-      const filter = moment
-        ? `${key}=${productHref};store=${storeHref};moment=${moment}`
-        : `${key}=${productHref};store=${storeHref}`;
-      const report = await this.api.stock({
-        filter,
-        groupBy: metaType === 'variant' ? 'variant' : undefined,
-        limit: LIMITS.ID_BATCH * 2,
-      });
-      result.set(storeHref, rowsOf(report).reduce((sum, row) => sum + stockValue(row), 0));
-    }
-    return result;
-  }
-
-  /**
    * Остатки по одному складу, странично, с суммированием по товару.
    *
    * В результат попадают ТОЛЬКО строки с положительным остатком: нулевые и
@@ -753,33 +729,43 @@ class DocumentRepository {
     return info;
   }
 
+  /**
+   * Строка прогресса для живого лога. Подключает сессия (`repository.trace`); в тестах её нет,
+   * поэтому проверяем тип, а не наличие объекта.
+   */
+  note(text) {
+    if (typeof this.trace === 'function') this.trace(text);
+  }
+
   // -------- офлайн-снимок
 
   /**
    * Собирает локальную копию остатков для работы без сети.
    *
-   * Остатки берём только по двум складам перемещения — источнику и цели, и на дату документа, а не на
-   * текущий момент. Даты у складов разные: источник — на момент корректировок (`correctionMoment`),
-   * цель — на момент перемещения.
+   * Остатки берём только по двум складам перемещения — источнику и цели, и на дату перемещения, а не
+   * на текущий момент.
    *
-   * `options.momentMode = 'move'` возвращает поведение до 2.0.0: обе стороны на дату перемещения. Это для
-   * тех, кому после проведения перемещения книга нужна пустой, — настройка `stockMomentMode`.
+   * Книга на дату перемещения означает: после его проведения исходный склад в снимке пуст, весь товар
+   * числится на виртуальном целевом. Так и идёт сверка — расхождения по источнику устраняются
+   * списанием и оприходованием, а в конце перемещение снимается с проведения.
+   *
+   * Раньше здесь было две стратегии (`stockMomentMode`): «на дату корректировок» оставляла книгу
+   * исходного склада рабочей после проведения. Настройку убрали: порядок работы один, и второй режим
+   * только путал — при нём остаток на источнике не сходился к нулю.
    */
-  async loadSnapshot(move, supply, loss, options = {}) {
+  async loadSnapshot(move, supply, loss) {
     const target = move.target;
     if (!target) throw new ApiError('В перемещении не указан целевой склад');
 
     const moveMoment = await this.moveMoment(move);
-    const byCorrections = options.momentMode !== 'move';
-    // Книга, которую правят сканы, — остаток источника на момент списания и оприходования (00:58).
-    // Проведённое перемещение (01:00) в отчёт на 00:58 не попадает, поэтому факт, уехавший на целевой
-    // склад, не вычитается из книги: оставшийся товар можно списывать и дальше.
-    const correction = byCorrections ? await this.correctionMoment(supply, loss) : '';
-    const sourceMoment = correction || moveMoment;
+    // Книга берётся на дату перемещения: после его проведения исходный склад в снимке пуст.
+    // Это не настройка, а единственный режим — сверку делают при проведённом перемещении, а
+    // остатки на исходном складе устраняют списанием и оприходованием.
+    const sourceMoment = moveMoment;
+    this.note(`остатки: ${move.store.name} на ${sourceMoment || 'текущий момент'}`);
     const sourceRows = await this.stockRows(move.store.href, sourceMoment);
+    this.note(`остатки: ${target.name} на ${moveMoment || 'текущий момент'}`);
     const targetRows = await this.stockRows(target.href, moveMoment);
-    // Корректировки позже перемещения: остаток на их момент включает перемещение, и книга обнулится.
-    const reversed = Boolean(correction && moveMoment && correction > moveMoment);
 
     // Позиции документов корректировки тоже держим в индексе: товар может быть
     // в документе, но уже отсутствовать в остатках склада.
@@ -796,6 +782,7 @@ class DocumentRepository {
     }
 
     const hrefs = new Set([...sourceRows.keys(), ...targetRows.keys(), ...docRows.keys()]);
+    this.note(`позиции документов: ${docRows.size} · товаров в книге: ${hrefs.size}`);
     const info = await this.assortmentInfo([...hrefs]);
 
     const items = [];
@@ -829,8 +816,8 @@ class DocumentRepository {
       moveName: move.name,
       savedAt: Date.now(),
       stockMoment: sourceMoment,
-      stockMomentKind: correction ? 'corrections' : moveMoment ? 'move' : '',
-      momentWarning: reversed ? 'reversed' : '',
+      stockMomentKind: moveMoment ? 'move' : '',
+      momentWarning: '',
       sourceName: move.store.name,
       targetName: target.name,
       sourceHref: move.store.href,
@@ -842,24 +829,6 @@ class DocumentRepository {
       items,
       pending: [],
     };
-  }
-
-  /**
-   * Дата документов корректировки — списания и оприходования: самая ранняя из двух, либо пустая строка.
-   *
-   * В схеме инвентаризации они датированы раньше перемещения (00:58 против 01:00), и остатки на 00:58 —
-   * это та книга, к которой применяются сканы. Перемещение её не касается: оно проведено на 01:00.
-   * Если корректировок нет или у них нет даты — книга берётся на дату перемещения, как раньше.
-   */
-  async correctionMoment(supply, loss) {
-    const moments = [];
-    for (const doc of [loss, supply].filter(Boolean)) {
-      const moment = await this.docMoment(doc);
-      if (moment) moments.push(moment);
-    }
-    if (moments.length === 0) return '';
-    // `ГГГГ-ММ-ДД чч:мм:сс` сравнивается как строка, поэтому сортировка даёт самую раннюю дату.
-    return moments.sort()[0];
   }
 
   /**

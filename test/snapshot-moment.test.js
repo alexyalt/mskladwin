@@ -79,37 +79,40 @@ test('без корректировок остатки обоих складов
   assert.equal(snapshot.sourceTotal, 5);
 });
 
-test('источник — на дату списания и оприходования, цель — на дату перемещения', async () => {
-  const { api, calls } = fakeApi({ moments: { move: '2024-06-15 01:00:00', loss: '2024-06-15 00:58:00', enter: '2024-06-15 00:58:00' } });
+test('обе стороны считаются на дату перемещения — после проведения источник пуст', async () => {
+  const { api, calls } = fakeApi({ moments: { move: '2024-06-15 01:00:00', loss: '2024-06-15 00:58:00' } });
   const snapshot = await new DocumentRepository(api).loadSnapshot(move, supply, loss);
   assert.deepEqual(calls.stock, [
-    `store=${SOURCE};moment=2024-06-15 00:58:00`,
+    `store=${SOURCE};moment=2024-06-15 01:00:00`,
     `store=${TARGET};moment=2024-06-15 01:00:00`,
   ]);
-  assert.equal(snapshot.stockMoment, '2024-06-15 00:58:00');
-  assert.equal(snapshot.stockMomentKind, 'corrections');
-  assert.equal(snapshot.momentWarning, '');
+  assert.equal(snapshot.stockMoment, '2024-06-15 01:00:00');
+  assert.equal(snapshot.stockMomentKind, 'move');
 });
 
-test('из двух корректировок берётся самая ранняя дата', async () => {
-  const { api, calls } = fakeApi({ moments: { move: '2024-06-15 01:00:00', loss: '2024-06-15 00:58:00', enter: '2024-06-14 23:40:00' } });
+test('даты корректировок книга не сдвигают', async () => {
+  // Настройки момента больше нет: и самая ранняя корректировка, и самая поздняя одинаково
+  // не влияют на дату книги — она всегда на перемещении.
+  const { api, calls } = fakeApi({ moments: { move: '2024-06-15 01:00:00', loss: '2024-06-14 23:40:00', enter: '2024-06-16 09:00:00' } });
   const snapshot = await new DocumentRepository(api).loadSnapshot(move, supply, loss);
-  assert.equal(calls.stock[0], `store=${SOURCE};moment=2024-06-14 23:40:00`);
-  assert.equal(snapshot.stockMoment, '2024-06-14 23:40:00');
+  assert.equal(calls.stock[0], `store=${SOURCE};moment=2024-06-15 01:00:00`);
+  assert.equal(snapshot.stockMoment, '2024-06-15 01:00:00');
 });
 
-test('одна корректировка без второй задаёт дату книги', async () => {
-  const { api, calls } = fakeApi({ moments: { move: '2024-06-15 01:00:00', loss: '2024-06-15 00:58:00' } });
-  const snapshot = await new DocumentRepository(api).loadSnapshot(move, null, loss);
-  assert.equal(calls.stock[0], `store=${SOURCE};moment=2024-06-15 00:58:00`);
-  assert.equal(snapshot.stockMomentKind, 'corrections');
-});
-
-test('даты перепутаны местами — снимок предупреждает', async () => {
+test('предупреждения о перепутанных датах больше нет', async () => {
   const { api } = fakeApi({ moments: { move: '2024-06-15 01:00:00', loss: '2024-06-15 02:00:00' } });
   const snapshot = await new DocumentRepository(api).loadSnapshot(move, null, loss);
-  assert.equal(snapshot.momentWarning, 'reversed', 'корректировка позже перемещения — книга включает перемещение');
-  assert.equal(snapshot.stockMoment, '2024-06-15 02:00:00', 'дата при этом не подменяется');
+  assert.equal(snapshot.momentWarning, '', 'перестановка дат книгу не меняет — предупреждать не о чем');
+  assert.equal(snapshot.stockMoment, '2024-06-15 01:00:00');
+});
+
+test('позиции документов корректировки всё равно попадают в книгу', async () => {
+  // Дату они больше не задают, но товар, который есть только в списании, обязан быть в снимке:
+  // иначе он не найдётся при сканировании.
+  const { api, calls } = fakeApi({ moments: { move: '2024-06-15 01:00:00', loss: '2024-06-15 00:58:00' } });
+  const snapshot = await new DocumentRepository(api).loadSnapshot(move, supply, loss);
+  assert.ok(calls.document.some((call) => call.id === 'l1'), 'позиции списания прочитаны');
+  assert.equal(snapshot.items.length > 0, true);
 });
 
 test('у корректировки нет даты — книга на дату перемещения', async () => {
@@ -171,9 +174,9 @@ test('режим move: обе стороны на дату перемещени�
   );
 });
 
-test('неизвестный режим считается основным: книга на дату корректировок', async () => {
+test('лишний аргумент режима игнорируется: книга всё равно на дату перемещения', async () => {
   const { api, calls } = fakeApi({ moments: { move: '2024-06-15 01:00:00', loss: '2024-06-15 00:58:00' } });
-  const snapshot = await new DocumentRepository(api).loadSnapshot(move, null, loss, { momentMode: 'чепуха' });
-  assert.equal(calls.stock[0], `store=${SOURCE};moment=2024-06-15 00:58:00`);
-  assert.equal(snapshot.stockMomentKind, 'corrections');
+  const snapshot = await new DocumentRepository(api).loadSnapshot(move, supply, loss, { momentMode: 'corrections' });
+  assert.equal(calls.stock[0], `store=${SOURCE};moment=2024-06-15 01:00:00`);
+  assert.equal(snapshot.stockMomentKind, 'move');
 });

@@ -42,21 +42,6 @@ const DEFAULTS = Object.freeze({
   lossInput: '',
   printServer: '',
   internalBarcodesOnly: false,
-  offlineMode: false,
-  /**
-   * Гибридный режим. Живёт отдельно от `offlineMode`, потому что это не выбор
-   * «работать без связи», а способ работы: локальный снимок + фоновая сеть.
-   * Признак нужен, чтобы после перезапуска программа вернулась в тот же режим.
-   */
-  hybridMode: false,
-  /**
-   * На какой момент брать остатки в снимок.
-   * `corrections` — по дате списания и оприходования: в схеме это 00:58, правки уже учтены, а перемещение
-   * 01:00 ещё нет, поэтому факт, уехавший на целевой склад, из книги не вычитается.
-   * `move` — по дате перемещения, как было до 2.0.0: книга включает перемещение и после его проведения
-   * исходный склад в снимке пуст.
-   */
-  stockMomentMode: 'corrections',
   // Сколько последних операций хранит журнал; лимит тот же в офлайне — там журнал это очередь на отправку.
   journalLimit: DEFAULT_JOURNAL_LIMIT,
   // Сверка с бухгалтерским учётом по CSV. Имя файла — относительно каталога данных.
@@ -121,10 +106,6 @@ function sanitizeJournalLimit(value) {
  * Момент снимка. Значение по умолчанию — `corrections`: только оно даёт книгу, которую можно править
  * сканами после проведения перемещения. Неизвестное значение не ломает снимок, а означает умолчание.
  */
-function sanitizeMomentMode(value) {
-  return value === 'move' ? 'move' : 'corrections';
-}
-
 /** Скорости по сценариям: только известные ключи и только 0.5…2.0. */
 function sanitizeRates(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
@@ -210,9 +191,6 @@ class SettingsStore {
       if (typeof raw[key] === 'string') settings[key] = raw[key];
     }
     settings.internalBarcodesOnly = raw.internalBarcodesOnly === true;
-    settings.offlineMode = raw.offlineMode === true;
-    settings.hybridMode = raw.hybridMode === true;
-    settings.stockMomentMode = sanitizeMomentMode(raw.stockMomentMode);
     settings.journalLimit = sanitizeJournalLimit(raw.journalLimit);
     settings.buhEnabled = raw.buhEnabled === true;
     settings.voiceScenarios = sanitizeScenarios(raw.voiceScenarios);
@@ -249,10 +227,6 @@ class SettingsStore {
       lossInput: payload.lossInput || '',
       printServer: payload.printServer || '',
       internalBarcodesOnly: payload.internalBarcodesOnly === true,
-      offlineMode: payload.offlineMode === true,
-      // Гибрид — отдельный флаг: это способ работы (снимок + сеть в фоне), а не «работать без связи».
-      hybridMode: payload.hybridMode === true,
-      stockMomentMode: sanitizeMomentMode(payload.stockMomentMode),
       journalLimit: sanitizeJournalLimit(payload.journalLimit),
       buhEnabled: payload.buhEnabled === true,
       buhFile: payload.buhFile || '',
@@ -268,24 +242,6 @@ class SettingsStore {
     });
   }
 
-  /** Меняется с двух экранов — пишем один флаг, не трогая остальные поля. */
-  setOfflineMode(enabled) {
-    const settings = this.load();
-    settings.offlineMode = enabled === true;
-    this.save(settings);
-  }
-
-  /**
-   * Гибридный режим переживает перезапуск: снимок остатков уже лежит на диске,
-   * поэтому после старта работа продолжается с того же места.
-   */
-  setHybridMode(enabled) {
-    const settings = this.load();
-    if (settings.hybridMode === (enabled === true)) return;
-    settings.hybridMode = enabled === true;
-    this.save(settings);
-  }
-
   /** Настройки без пароля — для отдачи в браузер. */
   publicView() {
     const settings = this.load();
@@ -297,9 +253,6 @@ class SettingsStore {
       lossInput: settings.lossInput,
       printServer: settings.printServer,
       internalBarcodesOnly: settings.internalBarcodesOnly,
-      offlineMode: settings.offlineMode,
-      hybridMode: settings.hybridMode,
-      stockMomentMode: settings.stockMomentMode,
       journalLimit: settings.journalLimit,
       buhEnabled: settings.buhEnabled,
       buhFile: settings.buhFile,
@@ -336,7 +289,6 @@ module.exports = {
   sanitizeScenarios,
   sanitizeNameLength,
   sanitizeJournalLimit,
-  sanitizeMomentMode,
   DEFAULT_JOURNAL_LIMIT,
   JOURNAL_LIMIT_MIN,
   JOURNAL_LIMIT_MAX,
