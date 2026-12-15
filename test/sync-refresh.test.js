@@ -73,7 +73,6 @@ function setup({ leftover }) {
     settings,
     offlinePath: path.join(dir, 'offline.json'),
     journalPath: path.join(dir, 'journal.json'),
-    hybridIntervalMs: 60 * 60 * 1000,
   });
   const repository = {
     async loadSnapshot() {
