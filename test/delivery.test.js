@@ -19,6 +19,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const offline = require('../src/server/offline');
+const batch = require('../src/server/batch');
 const { DocumentRepository } = require('../src/server/documents');
 const { ApiError } = require('../src/server/moysklad');
 const { DocumentType, LIMITS, M } = require('../src/server/model');
@@ -61,7 +62,8 @@ const position = (id, href, quantity) => ({
  * - `apply-timeout` — применяется, но ответ не доходит (таймаут после записи);
  * - `timeout` — запрос теряется, позиция не применяется;
  * - `silent` — 200 без количества (сверить нечем);
- * - `other` — 200, но количество в ответе чужое (запись не применилась).
+ * - `other` — 200, но количество в ответе чужое (запись не применилась);
+ * - `apply-array` — как живой МойСклад: `POST .../positions` отвечает массивом.
  *
  * `writes` — сценарий по вызовам, для проверки сброса счётчика «неизвестных исходов».
  */
@@ -98,6 +100,8 @@ function makeApi(options = {}) {
       state.positions.push(applied);
     }
     if (current === 'apply-timeout') throw new ApiError(M.noConnection);
+    // Живой МойСклад отвечает на создание позиции массивом, а на изменение — объектом.
+    if (current === 'apply-array') return [{ ...applied }];
     if (current === 'silent') return {};
     return { ...applied };
   };
@@ -204,19 +208,21 @@ test('сервер запись не применил: остаток отпра
   assert.equal(api.state.positions[0].quantity, 2, 'товар записан ровно один раз');
 });
 
-test('прошлая запись применилась частично: подтверждённая часть запекается, остаток уходит', async () => {
+test('прошлая запись легла не полностью: количество доводится до задуманного, а не прибавляется', async () => {
   const api = makeApi({ write: 'apply' });
-  // В документе уже 2 шт., метка говорит «до записи было 1, должно стать 2»:
-  // значит, прошлая запись дошла на 1 шт. из 2.
+  // В документе 2 шт. из задуманных 4: прошлая запись на 4 шт. не догрузилась.
+  // Правильный итог — 4. Живой прогон показал, что при счёте остатка приращением
+  // (2 + 4) в документ уезжает 6: чужая правка складывалась с нашими сканами.
   api.state.positions = [position('p1', HREF, 2)];
-  const marked = { ...line(2), delivery: { before: 1, expect: 2 } };
+  const marked = { ...line(4), delivery: { before: 0, expect: 4 } };
 
   const { outcome, seen } = await push(api, [marked]);
-  assert.equal(seen.retained.length, 1, 'остаток передаётся с обновлённым количеством');
-  assert.equal(seen.retained[0].quantity, 1);
+  assert.equal(seen.retained.length, 1, 'остаток передаётся обычной записью');
+  assert.equal(seen.retained[0].quantity, 4, 'в остатке — непокрытые 4 шт.');
   assert.equal(seen.retained[0].delivery, undefined, 'метка снимается: дальше обычная запись');
-  assert.equal(outcome.sent, 2, 'в итог идут и подтверждённая часть, и отправленная');
-  assert.equal(api.state.positions[0].quantity, 3);
+  assert.equal(seen.retained[0].absolute, 4, 'цель записи остаётся абсолютной');
+  assert.equal(outcome.sent, 1);
+  assert.equal(api.state.positions[0].quantity, 4, 'в документе задуманные 4 шт.');
 });
 
 test('ответ без количества: строка ждёт сверки, а не считается отправленной', async () => {
@@ -363,4 +369,29 @@ test('сотня сканов: запросов по числу товаров, 
 
   assert.equal(outcome.sent, 100, 'подтверждены все строки очереди');
   assert.equal(calls, 61, 'одно чтение документа и по записи на товар: 60 + 1');
+});
+
+test('создание позиции: массив в ответе — это подтверждение, а не «исход неизвестен»', async () => {
+  // Живой прогон 2.0.0 на тестовом аккаунте: `POST entity/{тип}/{id}/positions` отвечает
+  // массивом `[{... quantity ...}]`. Пока ответ читался только как объект, каждая новая
+  // позиция уходила в «unconfirmed», а после трёх таких подряд прогон останавливался —
+  // очередь не выгружалась вовсе.
+  const api = makeApi({ write: 'apply-array' });
+  const pending = [line(2), line(1, nth(2)), line(3), line(1, nth(2))];
+  const { outcome, repository } = await push(api, pending);
+
+  assert.equal(outcome.unconfirmed.length, 0, 'ни одна строка не должна ждать сверки');
+  assert.equal(outcome.sent, 4, 'все строки подтверждены в одном прогоне');
+  assert.equal(api.state.writes, 2, 'два товара — две записи, а не четыре');
+  assert.equal(api.state.positions.length, 2, 'дубликатов позиций нет');
+  assert.equal(outcome.stopped, '', 'прогон не останавливается');
+
+  // Кэш документа после записи должен содержать настоящие позиции: иначе следующая
+  // позиция посчитает базу от нуля и перезапишет количество.
+  const docJson = await repository.documentJson(docs[DocumentType.MOVE]);
+  const rows = batch.rowsOfPositions(docJson.positions.rows);
+  assert.equal(rows.length, 2);
+  // В очереди четыре строки: два скана первого товара и два — второго.
+  assert.equal(batch.positionQuantity(rows, HREF), 5, 'количество по первому товару');
+  assert.equal(batch.positionQuantity(rows, nth(2)), 2, 'количество по второму товару');
 });

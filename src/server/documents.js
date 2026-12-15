@@ -202,10 +202,12 @@ function updatedPositions(docJson, action, quantity, written) {
     }
     return rows;
   }
-  const created =
-    written && typeof written === 'object'
-      ? { ...written }
-      : { assortment: assortmentLink(action.group.productHref) };
+  // `POST .../positions` отвечает массивом, `PUT` — объектом: приводим к одному виду,
+  // иначе в кэш попадала строка без ссылки на товар и следующая позиция считала базу от нуля.
+  const writtenPosition = batch.positionOf(written);
+  const created = writtenPosition
+    ? { ...writtenPosition }
+    : { assortment: assortmentLink(action.group.productHref) };
   created.quantity = quantity;
   rows.push(created);
   return rows;
@@ -928,7 +930,15 @@ class DocumentRepository {
           }
           if (settled.remaining <= EPS) continue;
           // Подтверждённую часть запекаем, метку снимаем, остаток пойдёт пакетной записью.
-          const rest = { ...line, quantity: settled.remaining, delivery: undefined };
+          // `absolute` — сколько товара должно оказаться в позиции по замыслу прошлой записи.
+          // Без него остаток считался бы приращением к тому, что сейчас в документе, и при
+          // частично применённой записи (или чужой правке) количество задвоилось бы.
+          const rest = {
+            ...line,
+            quantity: settled.remaining,
+            delivery: undefined,
+            absolute: settled.expect,
+          };
           onRetained(rest);
           rescued.push(rest);
         }
@@ -1088,7 +1098,10 @@ class DocumentRepository {
     if (action.kind === 'keep') return { status: 'sent' };
     const apiName = DOC[doc.type].apiName;
     // Маркер доставки: `before` — сколько было до записи, `expect` — сколько должно стать.
-    const delivery = { before: action.target - action.quantity, expect: action.target };
+    const delivery = {
+      before: Math.max(action.target - action.quantity, 0),
+      expect: action.target,
+    };
     let attempt = 0;
     for (;;) {
       try {
@@ -1161,7 +1174,7 @@ class DocumentRepository {
     }
     const delivered =
       have + EPS >= expect ? Math.min(Math.max(expect - before, 0), line.quantity) : 0;
-    return { delivered, remaining: line.quantity - delivered };
+    return { delivered, remaining: line.quantity - delivered, expect };
   }
 
   // -------- единицы измерения

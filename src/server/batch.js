@@ -45,11 +45,22 @@ function aggregate(lines) {
     if (!href) continue;
     let group = index.get(href);
     if (!group) {
-      group = { productHref: href, quantity: 0, lines: [] };
+      group = { productHref: href, quantity: 0, openQuantity: 0, lines: [] };
       index.set(href, group);
       groups.push(group);
     }
-    group.quantity += Number(line.quantity) || 0;
+    const quantity = Number(line.quantity) || 0;
+    group.quantity += quantity;
+    // Строка, у которой прошлая запись уже пыталась лечь в документ, несёт готовое
+    // абсолютное значение (`absolute`): сколько товара должно оказаться в позиции.
+    // Такую строку нельзя считать приращением — иначе остаток прибавится к тому,
+    // что уже стоит в документе, и количество задвоится.
+    const absolute = Number(line.absolute);
+    if (Number.isFinite(absolute) && absolute >= 0 && line.absolute !== undefined) {
+      group.absolute = group.absolute === undefined ? absolute : Math.max(group.absolute, absolute);
+    } else {
+      group.openQuantity = (group.openQuantity || 0) + quantity;
+    }
     group.lines.push(line);
   }
   return groups;
@@ -122,7 +133,11 @@ function plan(rows, groups) {
     }
 
     const base = sumOf(existing);
-    const target = base + quantity;
+    // Абсолютная строка задаёт итог позиции сама; новые (немаркированные) сканы того же
+    // товара в той же пачке — это приращение к нему.
+    const absolute = typeof group.absolute === 'number' ? group.absolute : null;
+    const target =
+      absolute === null ? base + quantity : absolute + (Number(group.openQuantity) || 0);
 
     if (existing.length === 0) {
       actions.push({ kind: 'create', group, quantity, target, positionId: '' });
@@ -164,9 +179,27 @@ function sumOf(rows) {
  * @param {number} expected целевое количество
  */
 function delivered(response, expected) {
+  const position = positionOf(response);
+  if (!position || typeof position.quantity !== 'number') return null;
+  return Math.abs(position.quantity - expected) <= EPS;
+}
+
+/**
+ * Позиция из ответа на запись в одном виде.
+ *
+ * МойСклад отвечает по-разному: `POST entity/{type}/{id}/positions` возвращает массив
+ * с созданной позицией, `PUT entity/{type}/{id}/positions/{id}` — саму позицию. Без этой
+ * нормализации создание новой позиции выглядело как «сервер не подтвердил количество»:
+ * строка уходила в `unconfirmed`, а после `SYNC_STALL_LIMIT` подряд прогон вообще
+ * останавливался, не выгрузив очередь. Проверено на живом аккаунте — до исправления
+ * из 40 строк не подтвердилась ни одна, и выгрузка вставала на третьем товаре.
+ *
+ * @returns {object|null} позиция либо `null`, если в ответе её нет
+ */
+function positionOf(response) {
+  if (Array.isArray(response)) return response.length > 0 ? positionOf(response[0]) : null;
   if (!response || typeof response !== 'object') return null;
-  if (typeof response.quantity !== 'number') return null;
-  return Math.abs(response.quantity - expected) <= EPS;
+  return response;
 }
 
 /** Сколько товара уже стоит в документе по этой позиции — для маркера доставки. */
@@ -184,5 +217,6 @@ module.exports = {
   plan,
   rowsOfPositions,
   delivered,
+  positionOf,
   positionQuantity,
 };

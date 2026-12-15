@@ -135,3 +135,40 @@ test('позиции документа читаются с id и базой', (
     { id: 'p3', href: '', quantity: 0 },
   ]);
 });
+
+test('ответ на создание позиции приходит массивом — читаем количество из него', () => {
+  // Живой МойСклад: `POST .../positions` → `[{quantity: 4}]`, `PUT .../positions/{id}` → `{quantity: 4}`.
+  assert.equal(batch.delivered([{ quantity: 4 }], 4), true, 'массив с нужным количеством — доставлено');
+  assert.equal(batch.delivered([{ quantity: 3 }], 4), false, 'массив с другим количеством — не доставлено');
+  assert.equal(batch.delivered([], 4), null, 'пустой массив — сверять нечем');
+  assert.equal(batch.delivered({ quantity: 4 }, 4), true, 'объект — как раньше');
+  assert.equal(batch.delivered(null, 4), null);
+  assert.deepEqual(batch.positionOf([{ id: 'p1' }]), { id: 'p1' }, 'массив разворачивается в позицию');
+  assert.equal(batch.positionOf([]), null);
+});
+
+test('строка с готовой абсолютной целью не складывается с тем, что уже в документе', () => {
+  // Живой прогон: прошлая запись на 4 шт. не догрузилась, в документе 2 шт.
+  // Приращение дало бы 2 + 4 = 6.
+  const [group] = batch.aggregate([{ ...line(1, 4), absolute: 4 }]);
+  assert.equal(group.absolute, 4);
+  const { actions } = batch.plan([row('p1', 1, 2)], [group]);
+  assert.equal(actions[0].kind, 'update');
+  assert.equal(actions[0].target, 4, 'цель — задуманные 4 шт., а не 6');
+  assert.equal(actions[0].quantity, 4, 'для проверки остатка количество прежнее');
+});
+
+test('абсолютная цель и новые сканы того же товара: новые идут приращением', () => {
+  const groups = batch.aggregate([{ ...line(1, 4), absolute: 4 }, line(1, 2)]);
+  assert.equal(groups[0].quantity, 6, 'всего сканов шесть');
+  assert.equal(groups[0].openQuantity, 2, 'из них два новых');
+  const { actions } = batch.plan([row('p1', 1, 2)], groups);
+  assert.equal(actions[0].target, 6, '4 — доводим, 2 — прибавляем');
+});
+
+test('строка без абсолютной цели считается как раньше — приращением к документу', () => {
+  const groups = batch.aggregate([line(1, 3)]);
+  assert.equal(groups[0].absolute, undefined);
+  const { actions } = batch.plan([row('p1', 1, 2)], groups);
+  assert.equal(actions[0].target, 5, '2 в документе + 3 скана');
+});
