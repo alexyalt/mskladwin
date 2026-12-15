@@ -1069,8 +1069,11 @@ class Session {
       this.syncing = true;
       try {
         const outcome = await this.pushQueue();
-        if (this.snapshot.pending.length > 0) return this.reportLeftovers(outcome);
-        this.markAllSent();
+        // Остатки перечитываем всегда, даже если часть строк не ушла. Синхронизацию жмут перед работой
+        // в вебе именно за свежей книгой; оставить в этом случае старый снимок — значит отправить
+        // человека работать по вчерашним остаткам с ощущением, что он синхронизировался.
+        // `markAllSent` — только ниже: он отмечает журнал отправленным, и при непустой очереди это была
+        // бы ложь, по которой интерфейс перестал бы показывать неотправленные сканы.
         const fresh = await this.repository.loadSnapshot(
           this.move,
           this.docs[DocumentType.SUPPLY],
@@ -1080,6 +1083,8 @@ class Session {
         this.snapshot = { ...fresh, pending: this.offlineStore.load().pending };
         this.offlineStore.save(this.snapshot);
         const time = formatTime(this.stampSync());
+        if (this.snapshot.pending.length > 0) return this.reportLeftovers(outcome, time);
+        this.markAllSent();
         const title =
           outcome.sent > 0 ? `${M.syncDone(outcome.sent)} · ${M.offlineLoaded(time)}` : `${M.syncNothing} · ${time}`;
         const summary = this.summaryLines();
@@ -1136,9 +1141,14 @@ class Session {
     return outcome;
   }
 
-  reportLeftovers(outcome) {
+  /**
+   * Что осталось в очереди. `loadedAt` — время, на которое перечитаны остатки: если книга уже свежая,
+   * об этом надо сказать прямо, иначе отказ по одной строке читается как «синхронизация не прошла».
+   */
+  reportLeftovers(outcome, loadedAt = '') {
     const unconfirmed = outcome.unconfirmed || [];
     const lines = [];
+    if (loadedAt) lines.push(M.offlineLoaded(loadedAt));
     if (outcome.sent > 0) lines.push(M.syncDone(outcome.sent));
     if (outcome.skipped.length > 0) {
       const types = [...new Set(outcome.skipped.map((line) => line.type))].map((t) => DOC[t].title);
@@ -1158,7 +1168,7 @@ class Session {
     if (outcome.failed[0]) detail = M.syncFailedReason(outcome.failed[0].reason);
     else if (unconfirmed[0]) detail = unconfirmed[0].reason;
     else detail = this.pendingLeft();
-    this.stampSync();
+    if (!loadedAt) this.stampSync();
     this.saveSyncResult([...lines, detail]);
     return this.syncFail(lines.join('\n'), detail);
   }
