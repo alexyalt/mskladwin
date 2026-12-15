@@ -39,7 +39,7 @@ const move = {
   target: { href: TARGET, name: 'Первый' },
 };
 
-function snapshot(count) {
+function snapshot(count, momentKind = '') {
   const items = [];
   for (let i = 1; i <= count; i += 1) {
     items.push({
@@ -58,6 +58,7 @@ function snapshot(count) {
     moveName: 'П1',
     savedAt: Date.now(),
     stockMoment: MOMENT,
+    stockMomentKind: momentKind,
     sourceName: 'Основной склад',
     targetName: 'Первый',
     items,
@@ -66,11 +67,11 @@ function snapshot(count) {
 }
 
 /** Заглушка репозитория, которая ведёт себя как МойСклад: `moment` — снимок прошлого. */
-function makeRepository(count) {
+function makeRepository(count, momentKind = '') {
   const calls = { moments: [], pushed: [] };
   const current = new Map();
   const atMoment = new Map();
-  for (const item of snapshot(count).items) {
+  for (const item of snapshot(count, momentKind).items) {
     current.set(item.href, { source: item.sourceQty, target: item.targetQty });
     atMoment.set(item.href, { source: item.sourceQty, target: item.targetQty });
   }
@@ -83,7 +84,7 @@ function makeRepository(count) {
       current.set(href, { source, target });
     },
     async loadSnapshot() {
-      return snapshot(count);
+      return snapshot(count, momentKind);
     },
     async pushPending(docs, pending, hooks = {}) {
       const onSent = hooks.onSent || (() => {});
@@ -129,7 +130,7 @@ async function makeSession(options = {}) {
     journalPath: path.join(dir, 'journal.json'),
     hybridIntervalMs: 60 * 60 * 1000,
   });
-  const repository = makeRepository(options.count || 5);
+  const repository = makeRepository(options.count || 5, options.momentKind || '');
   session.open(repository, move, { offlineMode: false });
   await session.setMode('hybrid');
   for (let i = 1; i <= (options.scans || 0); i += 1) {
@@ -291,4 +292,38 @@ test('diffStock: строка с неизвестным исходом не да
   });
   assert.deepEqual(applied.changes, [], 'неизвестный исход — не повод для предупреждения');
   assert.equal(offline.sourceQty(applied.snapshot, productHref(1)), 95, 'остаток не задвоился');
+});
+
+// ---------------------------------------------------------------- база на дату корректировок
+
+test('с книгой на дату корректировок сверка идёт на ту же дату, и перемещение не выглядит потерей', async () => {
+  const { session, repository } = await makeSession({ scans: 1, momentKind: 'corrections' });
+  await session.hybridTick(); // первый цикл — калибровка
+
+  // Проведённое перемещение сняло товар с исходного склада: «сейчас» меньше, чем на 00:58.
+  repository.current.set(productHref(2), { source: 98, target: 2 });
+  await session.hybridTick();
+
+  assert.ok(repository.calls.moments.length > 0, 'сверка прошла');
+  assert.deepEqual(
+    repository.calls.moments.filter((moment) => moment !== MOMENT),
+    [],
+    'отчёт спрашивается на дату книги, а не «на сейчас»',
+  );
+  assert.deepEqual(session.state().alerts, [], 'перемещённый товар — не потеря');
+});
+
+test('чужая правка на дате книги по-прежнему поднимает расхождение', async () => {
+  const { session, repository } = await makeSession({ scans: 1, momentKind: 'corrections' });
+  await session.hybridTick(); // первый цикл — калибровка
+
+  // Кто-то списал 5 шт в том же документе: и на 00:58, и сейчас остаток меньше нашего.
+  repository.atMoment.set(productHref(1), { source: 95, target: 0 });
+  repository.current.set(productHref(1), { source: 95, target: 0 });
+
+  await session.hybridTick();
+
+  const alerts = session.state().alerts;
+  assert.equal(alerts.length, 1, 'потеря замечена');
+  assert.match(alerts[0].lines[0], /95/);
 });

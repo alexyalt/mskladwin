@@ -165,7 +165,13 @@ const M = Object.freeze({
   hybridDriftLine: (text) => text,
   hybridRefreshFailed: (reason) => `Фон: остатки не сверены — ${reason}`,
   hybridNoSnapshot: 'Гибрид требует загруженных остатков. Включите его при наличии связи.',
-  offlineStockMoment: (moment) => `Остатки на дату перемещения: ${moment}`,
+  offlineStockMoment: (moment, kind) =>
+    kind === 'corrections'
+      ? `Остатки на дату списания и оприходования: ${moment}`
+      : `Остатки на дату перемещения: ${moment}`,
+  /** Даты документов перепутаны местами: книга уже уменьшена перемещением. */
+  offlineMomentReversed:
+    'Дата списания и оприходования позже перемещения: остаток исходного склада уже уменьшен перемещением',
   offlineLoadFailed: (reason) => `Офлайн не включён — не удалось загрузить остатки: ${reason}`,
   offlineLoadFailedOld: (reason, savedAt) =>
     `Остатки не обновлены (${reason}). Работа по копии от ${savedAt}`,

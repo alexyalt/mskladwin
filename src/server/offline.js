@@ -31,6 +31,10 @@ function emptySnapshot() {
     savedAt: 0,
     // Дата документа перемещения, на которую взяты остатки (`ГГГГ-ММ-ДД чч:мм:сс`).
     stockMoment: '',
+    /** Откуда взята дата остатков: `corrections` — списание и оприходование, `move` — перемещение. */
+    stockMomentKind: '',
+    /** `reversed` — корректировки датированы позже перемещения, книга включает перемещение. */
+    momentWarning: '',
     sourceName: '',
     targetName: '',
     sourceHref: '',
@@ -106,6 +110,8 @@ function normalizeSnapshot(raw) {
     moveName: String(raw.moveName || ''),
     savedAt: Number(raw.savedAt) || 0,
     stockMoment: String(raw.stockMoment || ''),
+    stockMomentKind: String(raw.stockMomentKind || ''),
+    momentWarning: String(raw.momentWarning || ''),
     sourceName: String(raw.sourceName || ''),
     targetName: String(raw.targetName || ''),
     sourceHref: plainHref(raw.sourceHref),

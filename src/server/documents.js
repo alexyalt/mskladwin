@@ -757,16 +757,25 @@ class DocumentRepository {
 
   /**
    * Собирает локальную копию остатков для работы без сети.
-   * Остатки берём только по двум складам перемещения — источнику и цели — и на дату
-   * документа перемещения (`moment`), а не на текущий момент.
+   *
+   * Остатки берём только по двум складам перемещения — источнику и цели, и на дату документа, а не на
+   * текущий момент. Даты у складов разные: источник — на момент корректировок (`correctionMoment`),
+   * цель — на момент перемещения.
    */
   async loadSnapshot(move, supply, loss) {
     const target = move.target;
     if (!target) throw new ApiError('В перемещении не указан целевой склад');
 
-    const moment = await this.moveMoment(move);
-    const sourceRows = await this.stockRows(move.store.href, moment);
-    const targetRows = await this.stockRows(target.href, moment);
+    const moveMoment = await this.moveMoment(move);
+    // Книга, которую правят сканы, — остаток источника на момент списания и оприходования (00:58).
+    // Проведённое перемещение (01:00) в отчёт на 00:58 не попадает, поэтому факт, уехавший на целевой
+    // склад, не вычитается из книги: оставшийся товар можно списывать и дальше.
+    const correction = await this.correctionMoment(supply, loss);
+    const sourceMoment = correction || moveMoment;
+    const sourceRows = await this.stockRows(move.store.href, sourceMoment);
+    const targetRows = await this.stockRows(target.href, moveMoment);
+    // Корректировки позже перемещения: остаток на их момент включает перемещение, и книга обнулится.
+    const reversed = Boolean(correction && moveMoment && correction > moveMoment);
 
     // Позиции документов корректировки тоже держим в индексе: товар может быть
     // в документе, но уже отсутствовать в остатках склада.
@@ -815,7 +824,9 @@ class DocumentRepository {
       moveId: move.id,
       moveName: move.name,
       savedAt: Date.now(),
-      stockMoment: moment,
+      stockMoment: sourceMoment,
+      stockMomentKind: correction ? 'corrections' : moveMoment ? 'move' : '',
+      momentWarning: reversed ? 'reversed' : '',
       sourceName: move.store.name,
       targetName: target.name,
       sourceHref: move.store.href,
@@ -830,19 +841,43 @@ class DocumentRepository {
   }
 
   /**
-   * Актуальная дата перемещения: документ перечитывается, т.к. дату могли поменять
-   * после открытия, а сохранённые ранее `docs` поля `moment` не содержат. Если
-   * перечитать не удалось — берётся известная дата, иначе остатки на текущий момент.
+   * Дата документов корректировки — списания и оприходования: самая ранняя из двух, либо пустая строка.
+   *
+   * В схеме инвентаризации они датированы раньше перемещения (00:58 против 01:00), и остатки на 00:58 —
+   * это та книга, к которой применяются сканы. Перемещение её не касается: оно проведено на 01:00.
+   * Если корректировок нет или у них нет даты — книга берётся на дату перемещения, как раньше.
    */
-  async moveMoment(move) {
+  async correctionMoment(supply, loss) {
+    const moments = [];
+    for (const doc of [loss, supply].filter(Boolean)) {
+      const moment = await this.docMoment(doc);
+      if (moment) moments.push(moment);
+    }
+    if (moments.length === 0) return '';
+    // `ГГГГ-ММ-ДД чч:мм:сс` сравнивается как строка, поэтому сортировка даёт самую раннюю дату.
+    return moments.sort()[0];
+  }
+
+  /**
+   * Дата документа с сервера: документ перечитывается, т.к. дату могли поменять после открытия, а
+   * сохранённые ранее `docs` поля `moment` не содержат. Если перечитать не удалось — известная дата.
+   */
+  async docMoment(doc) {
+    const apiName = DOC[doc.type] && DOC[doc.type].apiName;
+    if (!apiName) return momentFilter(doc.moment);
     try {
-      const fresh = await this.api.document(DOC[move.type || DocumentType.MOVE].apiName, move.id, undefined);
+      const fresh = await this.api.document(apiName, doc.id, undefined);
       const moment = momentFilter(strOf(fresh, 'moment'));
       if (moment) return moment;
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
     }
-    return momentFilter(move.moment);
+    return momentFilter(doc.moment);
+  }
+
+  /** Актуальная дата перемещения — через общий `docMoment`. */
+  async moveMoment(move) {
+    return this.docMoment({ ...move, type: move.type || DocumentType.MOVE });
   }
 
   // -------- выгрузка очереди

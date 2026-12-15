@@ -71,9 +71,15 @@ class OfflineStore {
   }
 
   save(snapshot) {
-    const { items, pending, moveId, moveName, savedAt, stockMoment, sourceName, targetName, sourceHref, targetHref } = snapshot;
+    const {
+      items, pending, moveId, moveName, savedAt, stockMoment, stockMomentKind, momentWarning,
+      sourceName, targetName, sourceHref, targetHref,
+    } = snapshot;
     this._patch({
-      snapshot: { moveId, moveName, savedAt, stockMoment, sourceName, targetName, sourceHref, targetHref, items, pending },
+      snapshot: {
+        moveId, moveName, savedAt, stockMoment, stockMomentKind, momentWarning,
+        sourceName, targetName, sourceHref, targetHref, items, pending,
+      },
     });
   }
 
@@ -854,13 +860,16 @@ class Session {
     const pick = hybrid.pickRefresh(hrefs, this.hybridCursor);
     this.hybridCursor = pick.cursor;
     const stores = [this.move.store.href, this.move.target ? this.move.target.href : null].filter(Boolean);
-    // Отчёт спрашиваем на текущий момент, без `moment` из снимка: снимок привязан к дате документа,
-    // и наша же выгрузка (она всегда позже этой даты) в него не попадает — сверка видела бы
-    // расхождение по каждой отсканированной позиции.
+    // Дату сверки выбирает база. Если книга взята на дату корректировок (00:58), спрашиваем отчёт на ту же
+    // дату: проведённое перемещение (01:00) уже сняло факт с исходного склада, и в отчёте «на сейчас»
+    // каждый перемещённый товар выглядел бы потерей. Если книга взята на дату перемещения — наоборот,
+    // спрашиваем «на сейчас»: наша выгрузка всегда позже этой даты и в отчёт на неё не попадает, сверка
+    // видела бы расхождение по каждой отсканированной позиции.
+    const moment = this.snapshot.stockMomentKind === 'corrections' ? this.snapshot.stockMoment : '';
     const fresh = new Map();
     for (const href of pick.hrefs) {
       try {
-        const byStore = await this.repository.hybridStock(hybrid.hrefMetaType(href), href, stores);
+        const byStore = await this.repository.hybridStock(hybrid.hrefMetaType(href), href, stores, moment);
         fresh.set(href, {
           source: byStore.get(stores[0]) || 0,
           target: stores[1] ? byStore.get(stores[1]) || 0 : 0,
@@ -1151,7 +1160,8 @@ class Session {
       M.offlineSummary(live.targetName, live.targetCount, formatQuantity(live.targetTotal)),
     ];
     const moment = formatMoment(this.snapshot.stockMoment);
-    if (moment) lines.push(M.offlineStockMoment(moment));
+    if (moment) lines.push(M.offlineStockMoment(moment, this.snapshot.stockMomentKind));
+    if (this.snapshot.momentWarning === 'reversed') lines.push(M.offlineMomentReversed);
     return lines;
   }
 
