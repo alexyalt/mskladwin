@@ -460,22 +460,17 @@ class Session {
   submitOffline(code, quantity, type) {
     const snapshot = this.snapshot;
     if (!hasData(snapshot)) return this.fail(M.offlineNoData);
-    const doc = this.docFor(type);
-    if (!doc) return this.fail(M.documentNotConfigured(DOC[type].title));
+    if (!this.docFor(type)) return this.fail(M.documentNotConfigured(DOC[type].title));
     const item = offline.findItem(snapshot, code);
     if (!item) return this.fail(M.offlineProductMissing(code));
-    // Сторона склада: документ списания или оприходования может смотреть на второй склад пары,
-    // и тогда остаток берётся по нему. `null` — склад вне пары, снимок о нём ничего не знает.
-    const side = offline.sideOf(snapshot, doc.store && doc.store.href);
-    const available = offline.available(snapshot, item.href, side);
-    if (type !== DocumentType.SUPPLY && available !== null && quantity > available + EPS) {
+    const available = offline.available(snapshot, item.href);
+    if (type !== DocumentType.SUPPLY && quantity > available + EPS) {
       return this.fail(M.offlineInsufficient(formatQuantity(Math.max(available, 0))));
     }
     const sourceBefore = offline.sourceQty(snapshot, item.href);
     const targetBefore = offline.targetQty(snapshot, item.href);
     const line = {
       type,
-      side,
       productHref: item.href,
       code: item.code || code,
       name: item.name,

@@ -1079,18 +1079,24 @@ class DocumentRepository {
    * @returns {string} текст причины или пустая строка, если писать можно
    */
   stockGuard(doc, group) {
-    if (doc.type === DocumentType.SUPPLY) return '';
     if (!this.stockProvider) return '';
+    // Книга ведётся по складу-источнику пары, и списание с оприходованием — документы того же склада,
+    // на котором идёт инвентаризация. Документ на другом складе писал бы чужую книгу: сервер увёл бы
+    // товар со своего склада, а локальные остатки сдвинулись бы на источнике. Такую строку не пишем —
+    // и приход тоже, хотя ему отрицательный остаток не грозит.
+    const docStore = doc.store && doc.store.href;
+    const bookHref = this.stockProvider.sourceHref;
+    if (bookHref && docStore && offline.plainHref(docStore) !== offline.plainHref(bookHref)) {
+      return M.storeMismatch(
+        DOC[doc.type].genitive,
+        (doc.store && doc.store.name) || '',
+        this.stockProvider.sourceName || '',
+      );
+    }
+    if (doc.type === DocumentType.SUPPLY) return '';
     const stock = this.stockProvider(doc, group.productHref);
     if (!stock) return '';
-    // Сторож смотрит на тот склад, куда пишет документ: списание со второго склада проверяется
-    // по остатку второго, а не первого. Перемещение всегда берёт со склада-источника.
-    const side = doc.type === DocumentType.MOVE
-      ? offline.SIDE.SOURCE
-      : offline.normalizeSide((group.lines[0] || {}).side);
-    // Склад вне пары: остатка по нему в снимке нет, проверять нечем — последнее слово за сервером.
-    if (side === offline.SIDE.NONE) return '';
-    const available = Number(side === offline.SIDE.TARGET ? stock.target : stock.source) || 0;
+    const available = Number(stock.source) || 0;
     if (group.quantity <= available + EPS) return '';
     return M.insufficient(formatQuantity(Math.max(available, 0)));
   }

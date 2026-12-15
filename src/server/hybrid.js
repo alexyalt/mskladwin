@@ -275,11 +275,15 @@ function localStockProvider(snapshot, now, trustMs = TUNING.STOCK_TRUST_MS) {
   const savedAt = Number(snapshot && snapshot.savedAt) || 0;
   if (!savedAt || now - savedAt > trustMs) return null;
   const items = new Map((snapshot.items || []).map((item) => [item.href, item]));
-  return (doc, href) => {
+  const provider = (doc, href) => {
     const item = items.get(href);
     if (!item) return null;
     return { source: item.sourceQty, target: item.targetQty };
   };
+  // Склад, по которому ведётся книга: списание и оприходование должны быть созданы на нём же.
+  provider.sourceHref = snapshot.sourceHref || '';
+  provider.sourceName = snapshot.sourceName || '';
+  return provider;
 }
 
 /** Строка отчёта для сводки после фонового цикла. */
