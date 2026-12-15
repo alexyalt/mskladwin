@@ -761,16 +761,20 @@ class DocumentRepository {
    * Остатки берём только по двум складам перемещения — источнику и цели, и на дату документа, а не на
    * текущий момент. Даты у складов разные: источник — на момент корректировок (`correctionMoment`),
    * цель — на момент перемещения.
+   *
+   * `options.momentMode = 'move'` возвращает поведение до 2.0.0: обе стороны на дату перемещения. Это для
+   * тех, кому после проведения перемещения книга нужна пустой, — настройка `stockMomentMode`.
    */
-  async loadSnapshot(move, supply, loss) {
+  async loadSnapshot(move, supply, loss, options = {}) {
     const target = move.target;
     if (!target) throw new ApiError('В перемещении не указан целевой склад');
 
     const moveMoment = await this.moveMoment(move);
+    const byCorrections = options.momentMode !== 'move';
     // Книга, которую правят сканы, — остаток источника на момент списания и оприходования (00:58).
     // Проведённое перемещение (01:00) в отчёт на 00:58 не попадает, поэтому факт, уехавший на целевой
     // склад, не вычитается из книги: оставшийся товар можно списывать и дальше.
-    const correction = await this.correctionMoment(supply, loss);
+    const correction = byCorrections ? await this.correctionMoment(supply, loss) : '';
     const sourceMoment = correction || moveMoment;
     const sourceRows = await this.stockRows(move.store.href, sourceMoment);
     const targetRows = await this.stockRows(target.href, moveMoment);

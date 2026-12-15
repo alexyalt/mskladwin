@@ -49,6 +49,14 @@ const DEFAULTS = Object.freeze({
    * Признак нужен, чтобы после перезапуска программа вернулась в тот же режим.
    */
   hybridMode: false,
+  /**
+   * На какой момент брать остатки в снимок.
+   * `corrections` — по дате списания и оприходования: в схеме это 00:58, правки уже учтены, а перемещение
+   * 01:00 ещё нет, поэтому факт, уехавший на целевой склад, из книги не вычитается.
+   * `move` — по дате перемещения, как было до 2.0.0: книга включает перемещение и после его проведения
+   * исходный склад в снимке пуст.
+   */
+  stockMomentMode: 'corrections',
   // Сколько последних операций хранит журнал; лимит тот же в офлайне — там журнал это очередь на отправку.
   journalLimit: DEFAULT_JOURNAL_LIMIT,
   // Сверка с бухгалтерским учётом по CSV. Имя файла — относительно каталога данных.
@@ -107,6 +115,14 @@ function sanitizeJournalLimit(value) {
   const number = Number(value);
   if (!Number.isFinite(number) || number <= 0) return DEFAULT_JOURNAL_LIMIT;
   return Math.max(JOURNAL_LIMIT_MIN, Math.min(JOURNAL_LIMIT_MAX, Math.trunc(number)));
+}
+
+/**
+ * Момент снимка. Значение по умолчанию — `corrections`: только оно даёт книгу, которую можно править
+ * сканами после проведения перемещения. Неизвестное значение не ломает снимок, а означает умолчание.
+ */
+function sanitizeMomentMode(value) {
+  return value === 'move' ? 'move' : 'corrections';
 }
 
 /** Скорости по сценариям: только известные ключи и только 0.5…2.0. */
@@ -196,6 +212,7 @@ class SettingsStore {
     settings.internalBarcodesOnly = raw.internalBarcodesOnly === true;
     settings.offlineMode = raw.offlineMode === true;
     settings.hybridMode = raw.hybridMode === true;
+    settings.stockMomentMode = sanitizeMomentMode(raw.stockMomentMode);
     settings.journalLimit = sanitizeJournalLimit(raw.journalLimit);
     settings.buhEnabled = raw.buhEnabled === true;
     settings.voiceScenarios = sanitizeScenarios(raw.voiceScenarios);
@@ -235,6 +252,7 @@ class SettingsStore {
       offlineMode: payload.offlineMode === true,
       // Гибрид — отдельный флаг: это способ работы (снимок + сеть в фоне), а не «работать без связи».
       hybridMode: payload.hybridMode === true,
+      stockMomentMode: sanitizeMomentMode(payload.stockMomentMode),
       journalLimit: sanitizeJournalLimit(payload.journalLimit),
       buhEnabled: payload.buhEnabled === true,
       buhFile: payload.buhFile || '',
@@ -281,6 +299,7 @@ class SettingsStore {
       internalBarcodesOnly: settings.internalBarcodesOnly,
       offlineMode: settings.offlineMode,
       hybridMode: settings.hybridMode,
+      stockMomentMode: settings.stockMomentMode,
       journalLimit: settings.journalLimit,
       buhEnabled: settings.buhEnabled,
       buhFile: settings.buhFile,
@@ -317,6 +336,7 @@ module.exports = {
   sanitizeScenarios,
   sanitizeNameLength,
   sanitizeJournalLimit,
+  sanitizeMomentMode,
   DEFAULT_JOURNAL_LIMIT,
   JOURNAL_LIMIT_MIN,
   JOURNAL_LIMIT_MAX,

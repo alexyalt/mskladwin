@@ -237,7 +237,11 @@ function createApp(options) {
       if (body.voiceOrder !== undefined) next.voiceOrder = body.voiceOrder;
       if (body.voiceSpeakers !== undefined) next.voiceSpeakers = body.voiceSpeakers;
       if (body.markTexts !== undefined) next.markTexts = body.markTexts;
+      if (body.stockMomentMode !== undefined) next.stockMomentMode = body.stockMomentMode;
       settings.save(next);
+      // Режим даты снимка действует со следующего снимка: переснимать остатки по смене поля не будем —
+      // это запросы к серверу, а работающий склад не должен ждать. Какая дата в снимке сейчас, видно в
+      // итоге загрузки.
       // Лимит журнала применяется сразу: если его уменьшили, лишние записи уходят из памяти и с диска.
       session.applyJournalLimit();
       if (voice) {

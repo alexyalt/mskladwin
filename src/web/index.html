@@ -54,6 +54,19 @@
     </fieldset>
 
     <fieldset class="extra">
+      <legend>Снимок остатков</legend>
+      <label>На какой момент брать остатки
+        <select id="f-stock-moment">
+          <option value="corrections">На дату списания и оприходования — книга остаётся рабочей после проведения перемещения</option>
+          <option value="move">На дату перемещения — после проведения перемещения исходный склад пуст</option>
+        </select>
+      </label>
+      <p class="hint">Снимок берётся при включении офлайн-режима и по кнопке синхронизации; смена поля
+        действует со следующего снимка. Какая дата в текущем снимке, видно в итоге загрузки строкой
+        «Остатки на дату …».</p>
+    </fieldset>
+
+    <fieldset class="extra">
       <legend>Журнал</legend>
       <label>Максимум операций в журнале
         <input id="f-journal-limit" type="number" min="20" max="5000" step="10" value="200">

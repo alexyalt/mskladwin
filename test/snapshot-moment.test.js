@@ -26,8 +26,9 @@ const PRODUCT = `${API}product/p1`;
 function fakeApi({ moments = { move: '2024-06-15 01:00:00.000' }, documentFails = false } = {}) {
   const calls = { stock: [], document: [] };
   const api = {
-    async document(type, id) {
-      calls.document.push({ type, id });
+    async document(type, id, fields) {
+      // `fields` — за чем пришли: `undefined` значит «нужна дата документа», иначе это чтение позиций.
+      calls.document.push({ type, id, fields });
       if (documentFails) throw new ApiError('нет сети', { status: 503 });
       return { id, name: 'Д1', moment: moments[type] || '', positions: { rows: [] } };
     },
@@ -149,4 +150,30 @@ test('дата книги и её происхождение переживаю�
   assert.equal(old.stockMoment, '', 'снимок прежних версий');
   assert.equal(old.stockMomentKind, '');
   assert.equal(old.momentWarning, '');
+});
+
+// ---------------------------------------------------------------- режим `move` — поведение до 2.0.0
+
+test('режим move: обе стороны на дату перемещения, книга включает перемещение', async () => {
+  const { api, calls } = fakeApi({ moments: { move: '2024-06-15 01:00:00', loss: '2024-06-15 00:58:00' } });
+  const snapshot = await new DocumentRepository(api).loadSnapshot(move, null, loss, { momentMode: 'move' });
+  assert.deepEqual(calls.stock, [
+    `store=${SOURCE};moment=2024-06-15 01:00:00`,
+    `store=${TARGET};moment=2024-06-15 01:00:00`,
+  ]);
+  assert.equal(snapshot.stockMoment, '2024-06-15 01:00:00');
+  assert.equal(snapshot.stockMomentKind, 'move');
+  assert.equal(snapshot.momentWarning, '', 'дату корректировок в этом режиме не читаем — и предупреждать не о чем');
+  assert.deepEqual(
+    calls.document.filter((call) => call.fields === undefined).map((call) => call.type),
+    ['move'],
+    'дата корректировок в этом режиме не читается — запрашивается только перемещение',
+  );
+});
+
+test('неизвестный режим считается основным: книга на дату корректировок', async () => {
+  const { api, calls } = fakeApi({ moments: { move: '2024-06-15 01:00:00', loss: '2024-06-15 00:58:00' } });
+  const snapshot = await new DocumentRepository(api).loadSnapshot(move, null, loss, { momentMode: 'чепуха' });
+  assert.equal(calls.stock[0], `store=${SOURCE};moment=2024-06-15 00:58:00`);
+  assert.equal(snapshot.stockMomentKind, 'corrections');
 });

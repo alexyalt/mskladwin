@@ -196,6 +196,14 @@ class Session {
    * Если лимит уменьшили, лишние записи уходят из памяти и с диска сразу, чтобы счётчик в интерфейсе
    * и `journal.json` не разошлись.
    */
+  /**
+   * Режим даты снимка из настроек: `corrections` — книга на момент списания и оприходования (правки уже
+   * учтены, перемещение ещё нет), `move` — на момент перемещения, как было до 2.0.0.
+   */
+  momentOptions() {
+    return { momentMode: this.settings.load().stockMomentMode };
+  }
+
   applyJournalLimit() {
     const limit = limitOf(this.settings.load().journalLimit);
     if (limit === this.journalMax) return;
@@ -987,6 +995,7 @@ class Session {
         this.move,
         this.docs[DocumentType.SUPPLY],
         this.docs[DocumentType.LOSS],
+        this.momentOptions(),
       );
       // Неотправленная очередь переживает перезагрузку остатков.
       this.snapshot = { ...fresh, pending: this.offlineStore.load().pending };
@@ -1066,6 +1075,7 @@ class Session {
           this.move,
           this.docs[DocumentType.SUPPLY],
           this.docs[DocumentType.LOSS],
+          this.momentOptions(),
         );
         this.snapshot = { ...fresh, pending: this.offlineStore.load().pending };
         this.offlineStore.save(this.snapshot);
